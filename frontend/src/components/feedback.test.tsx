@@ -1,0 +1,403 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { api, http, HttpResponse, server, useMe } from "../test/server";
+import { renderRoute, renderWithApp } from "../test/utils";
+import { SiteHeader } from "./SiteHeader";
+
+const anon = { authenticated: false as const, route: "/" };
+
+function navReturns() {
+  server.use(
+    http.get(api("/api/startpage/public/navigation"), () =>
+      HttpResponse.json({ root_section: null, sections: [], groups: [] }),
+    ),
+  );
+}
+
+describe("feedback button", () => {
+  it("is in the chrome of the public site and of Kompass alike", async () => {
+    navReturns();
+    renderWithApp(<SiteHeader variant="public" />, anon);
+    expect(await screen.findByRole("button", { name: /Feedback/ })).toBeInTheDocument();
+
+    const app = renderWithApp(<SiteHeader variant="app" />, { route: "/kompass" });
+    expect(
+      await within(app.container).findByRole("button", { name: /Feedback/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("sends a note with the current page and reports back", async () => {
+    navReturns();
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.post(api("/api/feedback"), async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ id: 1, message: "x", created: "2026-09-14T10:00:00Z" });
+      }),
+    );
+    const { user } = renderWithApp(<SiteHeader variant="public" />, {
+      ...anon,
+      route: "/gruppen?x=1",
+    });
+
+    await user.click(await screen.findByRole("button", { name: /Feedback/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.type(dialog.getByLabelText("Dein Feedback"), "Der Button klemmt.");
+    await user.click(dialog.getByRole("button", { name: "Absenden" }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    const sent = body as unknown as { message: string; page_url: string; user_agent: string };
+    expect(sent.message).toBe("Der Button klemmt.");
+    // Context is on by default, and it is the page the sender was actually on.
+    expect(sent.page_url).toContain("/gruppen?x=1");
+    expect(sent.user_agent).not.toBe("");
+    expect(await screen.findByText("Danke für dein Feedback!")).toBeInTheDocument();
+  });
+
+  it("sends nothing about the page when the context is unticked", async () => {
+    navReturns();
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.post(api("/api/feedback"), async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ id: 1, message: "x", created: "2026-09-14T10:00:00Z" });
+      }),
+    );
+    const { user } = renderWithApp(<SiteHeader variant="public" />, anon);
+
+    await user.click(await screen.findByRole("button", { name: /Feedback/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.type(dialog.getByLabelText("Dein Feedback"), "Nur ein Lob.");
+    await user.click(dialog.getByLabelText(/Aktuelle Seite mitsenden/));
+    await user.click(dialog.getByRole("button", { name: "Absenden" }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body).toMatchObject({ page_url: "", user_agent: "" });
+  });
+
+  it("shows what would be sent, so the checkbox is an informed choice", async () => {
+    navReturns();
+    const { user } = renderWithApp(<SiteHeader variant="public" />, {
+      ...anon,
+      route: "/impressum",
+    });
+    await user.click(await screen.findByRole("button", { name: /Feedback/ }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/\/impressum/)).toBeInTheDocument();
+  });
+
+  it("will not send an empty note", async () => {
+    navReturns();
+    const { user } = renderWithApp(<SiteHeader variant="public" />, anon);
+    await user.click(await screen.findByRole("button", { name: /Feedback/ }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("button", { name: "Absenden" })).toBeDisabled();
+    await user.type(dialog.getByLabelText("Dein Feedback"), "  ");
+    expect(dialog.getByRole("button", { name: "Absenden" })).toBeDisabled();
+  });
+
+  it("keeps the note when the server refuses it", async () => {
+    navReturns();
+    server.use(
+      http.post(api("/api/feedback"), () =>
+        HttpResponse.json({ detail: "Zu lang." }, { status: 422 }),
+      ),
+    );
+    const { user } = renderWithApp(<SiteHeader variant="public" />, anon);
+    await user.click(await screen.findByRole("button", { name: /Feedback/ }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.type(dialog.getByLabelText("Dein Feedback"), "Ein Hinweis.");
+    await user.click(dialog.getByRole("button", { name: "Absenden" }));
+
+    expect(await screen.findByText("Zu lang.")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Ein Hinweis.")).toBeInTheDocument();
+  });
+});
+
+describe("feedback inbox", () => {
+  const ROWS = [
+    {
+      id: 2,
+      message: "Der Kalender lädt nicht.\nZweite Zeile",
+      created: "2026-09-14T10:30:00Z",
+      submitted_by: { id: 7, name: "Hannah Beckers" },
+      page_url: "http://localhost/kompass/events",
+      has_context: true,
+      resolved_at: null,
+      responses: [],
+      can_respond: true,
+    },
+    {
+      id: 1,
+      message: "Schöne Seite!",
+      created: "2026-09-13T08:00:00Z",
+      submitted_by: null,
+      page_url: "",
+      has_context: false,
+      resolved_at: "2026-09-15T09:00:00Z",
+      responses: [],
+      can_respond: false,
+    },
+  ];
+
+  function listReturns(rows: unknown[] = ROWS) {
+    server.use(http.get(api("/api/feedback"), () => HttpResponse.json(rows)));
+  }
+
+  it("lists what came in, naming anonymous senders as such", async () => {
+    listReturns();
+    renderRoute("/kompass/feedback");
+
+    await screen.findByText(/Der Kalender lädt nicht\./);
+    // Scoped to the table: the signed-in user's own name is also in the chrome.
+    const table = within(document.querySelector(".data-table") as HTMLElement);
+    expect(table.getByText("Hannah Beckers")).toBeInTheDocument();
+    expect(table.getByText("ohne Konto")).toBeInTheDocument();
+    expect(table.getByText("mitgesendet")).toBeInTheDocument();
+    expect(table.getByText("offen")).toBeInTheDocument();
+    expect(table.getByText("erledigt")).toBeInTheDocument();
+  });
+
+  it("says so when nothing has come in", async () => {
+    listReturns([]);
+    renderRoute("/kompass/feedback");
+    expect(await screen.findByText("Noch kein Feedback eingegangen.")).toBeInTheDocument();
+  });
+
+  it("opens one and shows the context it carried", async () => {
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/2"), () =>
+        HttpResponse.json({ ...ROWS[0], user_agent: "Mozilla/5.0" }),
+      ),
+    );
+    const { user } = renderRoute("/kompass/feedback");
+    await user.click(await screen.findByText(/Der Kalender lädt nicht\./));
+
+    expect(await screen.findByText(/Zweite Zeile/)).toBeInTheDocument();
+    expect(screen.getByText("http://localhost/kompass/events")).toBeInTheDocument();
+    expect(screen.getByText("Mozilla/5.0")).toBeInTheDocument();
+  });
+
+  it("hides the delete action without the permission", async () => {
+    // Holding only the change permission: its button appearing proves the
+    // permissions have loaded, so the missing one is really hidden.
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/1"), () => HttpResponse.json({ ...ROWS[1], user_agent: "" })),
+    );
+    renderRoute("/kompass/feedback/1");
+    await screen.findByRole("button", { name: "Wieder öffnen" });
+    expect(screen.queryByRole("button", { name: "Löschen" })).not.toBeInTheDocument();
+  });
+
+  it("deletes once confirmed", async () => {
+    useMe({ permissions: ["feedback.delete_feedback"] });
+    listReturns();
+    let deleted = false;
+    server.use(
+      http.get(api("/api/feedback/1"), () => HttpResponse.json({ ...ROWS[1], user_agent: "" })),
+      http.delete(api("/api/feedback/1"), () => {
+        deleted = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { user } = renderRoute("/kompass/feedback/1");
+    await user.click(await screen.findByRole("button", { name: "Löschen" }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Löschen" }),
+    );
+    await waitFor(() => expect(deleted).toBe(true));
+  });
+
+  it("hides the resolve action without the permission", async () => {
+    useMe({ permissions: ["feedback.delete_feedback"] });
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/2"), () => HttpResponse.json({ ...ROWS[0], user_agent: "" })),
+    );
+    renderRoute("/kompass/feedback/2");
+    await screen.findByRole("button", { name: "Löschen" });
+    expect(
+      screen.queryByRole("button", { name: "Als erledigt markieren" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("marks open feedback as resolved", async () => {
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    let resolved = false;
+    server.use(
+      http.get(api("/api/feedback/2"), () => HttpResponse.json({ ...ROWS[0], user_agent: "" })),
+      http.post(api("/api/feedback/2/resolve"), () => {
+        resolved = true;
+        return HttpResponse.json({
+          ...ROWS[0],
+          user_agent: "",
+          resolved_at: "2026-10-11T12:00:00Z",
+          resolved_by: { id: 7, name: "Hannah Beckers" },
+        });
+      }),
+    );
+    const { user } = renderRoute("/kompass/feedback/2");
+    await user.click(await screen.findByRole("button", { name: "Als erledigt markieren" }));
+    await waitFor(() => expect(resolved).toBe(true));
+    expect(await screen.findByText("Feedback als erledigt markiert.")).toBeInTheDocument();
+  });
+
+  it("reopens resolved feedback and says who closed it", async () => {
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    let reopened = false;
+    server.use(
+      http.get(api("/api/feedback/1"), () =>
+        HttpResponse.json({
+          ...ROWS[1],
+          user_agent: "",
+          resolved_by: { id: 7, name: "Hannah Beckers" },
+        }),
+      ),
+      http.post(api("/api/feedback/1/reopen"), () => {
+        reopened = true;
+        return HttpResponse.json({ ...ROWS[1], user_agent: "", resolved_at: null });
+      }),
+    );
+    const { user } = renderRoute("/kompass/feedback/1");
+    expect(await screen.findByText(/von Hannah Beckers/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Wieder öffnen" }));
+    await waitFor(() => expect(reopened).toBe(true));
+  });
+
+  it("answers the sender and resolves in the same step", async () => {
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    let body: unknown = null;
+    let current: Record<string, unknown> = { ...ROWS[0], user_agent: "" };
+    server.use(
+      http.get(api("/api/feedback/2"), () => HttpResponse.json(current)),
+      http.post(api("/api/feedback/2/respond"), async ({ request }) => {
+        body = await request.json();
+        current = {
+          ...ROWS[0],
+          user_agent: "",
+          resolved_at: "2026-10-11T12:00:00Z",
+          resolved_by: { id: 7, name: "Hannah Beckers" },
+          responses: [
+            {
+              id: 1,
+              message: "Ist behoben, danke!",
+              created: "2026-10-11T12:00:00Z",
+              author: { id: 7, name: "Hannah Beckers" },
+            },
+          ],
+        };
+        return HttpResponse.json(current);
+      }),
+    );
+    const { user } = renderRoute("/kompass/feedback/2");
+    expect(await screen.findByText("Noch keine Antwort gesendet.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Antworten" }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    const send = dialog.getByRole("button", { name: "Senden" });
+    expect(send).toBeDisabled();
+    const resolve = dialog.getByLabelText("Zugleich als erledigt markieren");
+    expect(resolve).not.toBeChecked();
+    // The same limit the server enforces.
+    expect(dialog.getByLabelText("Antwort")).toHaveAttribute("maxlength", "5000");
+    await user.type(dialog.getByLabelText("Antwort"), "Ist behoben, danke!");
+    await user.click(resolve);
+    await user.click(send);
+
+    await waitFor(() => expect(body).toEqual({ message: "Ist behoben, danke!", resolve: true }));
+    expect(await screen.findByText("Antwort gesendet.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("Ist behoben, danke!")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Wieder öffnen" })).toBeInTheDocument();
+  });
+
+  it("offers no resolving when answering resolved feedback", async () => {
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/2"), () =>
+        HttpResponse.json({ ...ROWS[0], user_agent: "", resolved_at: "2026-10-11T12:00:00Z" }),
+      ),
+    );
+    const { user } = renderRoute("/kompass/feedback/2");
+    await user.click(await screen.findByRole("button", { name: "Antworten" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByLabelText("Zugleich als erledigt markieren")).not.toBeInTheDocument();
+  });
+
+  it("keeps the dialog open when the answer cannot be sent", async () => {
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/2"), () => HttpResponse.json({ ...ROWS[0], user_agent: "" })),
+      http.post(api("/api/feedback/2/respond"), () =>
+        HttpResponse.json(
+          {
+            detail: ["Die E-Mail konnte nicht gesendet werden."],
+            errors: { message: ["Die E-Mail konnte nicht gesendet werden."] },
+          },
+          { status: 422 },
+        ),
+      ),
+    );
+    const { user } = renderRoute("/kompass/feedback/2");
+    await user.click(await screen.findByRole("button", { name: "Antworten" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.type(dialog.getByLabelText("Antwort"), "Danke!");
+    await user.click(dialog.getByRole("button", { name: "Senden" }));
+    expect(await screen.findByText(/konnte nicht gesendet werden/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("cannot answer a sender without an address, and says why", async () => {
+    useMe({ permissions: ["feedback.change_feedback"] });
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/1"), () => HttpResponse.json({ ...ROWS[1], user_agent: "" })),
+    );
+    renderRoute("/kompass/feedback/1");
+    expect(await screen.findByRole("button", { name: "Antworten" })).toBeDisabled();
+    expect(screen.getByText(/Antworten geht nur, wenn/)).toBeInTheDocument();
+  });
+
+  it("shows the earlier answers as a thread", async () => {
+    listReturns();
+    server.use(
+      http.get(api("/api/feedback/2"), () =>
+        HttpResponse.json({
+          ...ROWS[0],
+          user_agent: "",
+          responses: [
+            {
+              id: 1,
+              message: "Wir schauen es uns an.",
+              created: "2026-09-15T08:00:00Z",
+              author: null,
+            },
+            {
+              id: 2,
+              message: "Jetzt behoben.",
+              created: "2026-09-16T08:00:00Z",
+              author: { id: 7, name: "Jonas Keller" },
+            },
+          ],
+        }),
+      ),
+    );
+    renderRoute("/kompass/feedback/2");
+    const thread = within(await screen.findByRole("region", { name: "Antworten" }));
+    expect(await thread.findByText("Wir schauen es uns an.")).toBeInTheDocument();
+    expect(thread.getByText("Jetzt behoben.")).toBeInTheDocument();
+    expect(thread.getByText(/Jonas Keller/)).toBeInTheDocument();
+  });
+});
