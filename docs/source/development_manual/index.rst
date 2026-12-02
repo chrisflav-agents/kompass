@@ -13,7 +13,12 @@ This part of the documentation describes the development and maintenance of the 
    setup
    architecture
    authentication
+   mail_routing
+   finance_rules
    testing
+   translations
+   ci
+   releases
    deployment
 
 Getting started
@@ -31,6 +36,17 @@ Any form of contribution is appreciated!
 
    :ref:`Contributing <development_manual/contributing>`
 
+
+
+A section's finance rules
+-------------------------
+
+How a section writes its own finance rules, and the API they are written
+against.
+
+.. seealso::
+
+   :ref:`A section's finance rules <development_manual/finance_rules>`
 
 
 Documentation
