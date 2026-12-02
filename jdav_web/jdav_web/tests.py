@@ -1,15 +1,89 @@
+import base64
+import hashlib
+import tempfile
+from datetime import timedelta
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib import admin
+from django.contrib.auth.models import AnonymousUser
 from django.contrib.auth.models import User
+from django.core.management import call_command
 from django.test import override_settings
 from django.test import RequestFactory
 from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+from oauth2_provider.models import get_application_model
+from oauth2_provider.models import get_grant_model
 from startpage.models import Link
 
+from jdav_web.settings import _load_secrets
+from jdav_web.settings import _load_toml
+from jdav_web.settings import _merge
+from jdav_web.settings import as_bool
 from jdav_web.views import custom_admin_view
+from jdav_web.views import custom_app_index
+from jdav_web.views import media_protected
 from jdav_web.views import media_unprotected
+
+Application = get_application_model()
+Grant = get_grant_model()
+
+
+class LoadTomlTestCase(TestCase):
+    def test_returns_empty_dict_for_missing_file(self):
+        self.assertEqual(_load_toml("/nonexistent/path/settings.toml"), {})
+
+
+class MergeTestCase(TestCase):
+    def test_tables_are_merged_key_by_key(self):
+        base = {"django": {"secret_key": "x", "host": "a"}, "section": {"name": "Town"}}
+        override = {"django": {"secret_key": "y"}, "database": {"password": "p"}}
+        self.assertEqual(
+            _merge(base, override),
+            {
+                "django": {"secret_key": "y", "host": "a"},
+                "section": {"name": "Town"},
+                "database": {"password": "p"},
+            },
+        )
+
+    def test_base_is_not_modified(self):
+        base = {"django": {"secret_key": "x"}}
+        _merge(base, {"django": {"secret_key": "y"}})
+        self.assertEqual(base, {"django": {"secret_key": "x"}})
+
+    def test_non_table_replaces_table(self):
+        self.assertEqual(_merge({"a": {"b": 1}}, {"a": 2}), {"a": 2})
+
+
+class LoadSecretsTestCase(TestCase):
+    def test_unset_loads_nothing(self):
+        self.assertEqual(_load_secrets(""), {})
+
+    def test_missing_file_is_an_error(self):
+        with self.assertRaises(FileNotFoundError):
+            _load_secrets("/nonexistent/path/secrets.toml")
+
+    def test_reads_the_file(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".toml") as f:
+            f.write("[database]\npassword = 'p'\n")
+            f.flush()
+            self.assertEqual(_load_secrets(f.name), {"database": {"password": "p"}})
+
+
+class AsBoolTestCase(TestCase):
+    def test_booleans_are_kept(self):
+        self.assertIs(as_bool(True), True)
+        self.assertIs(as_bool(False), False)
+
+    def test_strings_are_parsed(self):
+        for value in ("true", "True", " yes ", "on", "1"):
+            self.assertIs(as_bool(value), True, value)
+        for value in ("false", "False", "no", "off", "0", ""):
+            self.assertIs(as_bool(value), False, value)
 
 
 class ViewsTestCase(TestCase):
@@ -49,6 +123,24 @@ class ViewsTestCase(TestCase):
         )
         self.assertNotIn("Content-Type", response)
 
+    def test_custom_app_index_with_documentation_url(self):
+        request = self.factory.get("/admin/members/")
+        request.user = self.user
+        with patch("jdav_web.views._original_app_index") as mock_app_index:
+            mock_app_index.return_value = Mock()
+            custom_app_index(request, "members")
+            args = mock_app_index.call_args[0]
+            self.assertIn("documentation_url", args[3])
+
+    def test_custom_app_index_without_documentation_url(self):
+        request = self.factory.get("/admin/auth/")
+        request.user = self.user
+        with patch("jdav_web.views._original_app_index") as mock_app_index:
+            mock_app_index.return_value = Mock()
+            custom_app_index(request, "auth")
+            args = mock_app_index.call_args[0]
+            self.assertNotIn("documentation_url", args[3])
+
     def test_custom_admin_view(self):
         request = self.factory.get("/admin/")
         request.user = self.user
@@ -57,3 +149,247 @@ class ViewsTestCase(TestCase):
             response = custom_admin_view(request)
             self.assertEqual(response.status_code, 200)
             mock_get_app_list.assert_called_once_with(request)
+
+
+class MediaProtectedTestCase(TestCase):
+    """The staff gate on protected media.
+
+    It used to be ``@staff_member_required``; that decorator redirects at
+    ``admin:login``, which stopped reversing when the admin was unmounted, so
+    the check is now spelled out against ``LOGIN_URL``.
+    """
+
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def _request(self, user):
+        request = self.factory.get("/media/bills/proof.pdf")
+        request.user = user
+        return request
+
+    def test_anonymous_is_redirected_to_login(self):
+        response = media_protected(self._request(AnonymousUser()), "bills/proof.pdf")
+        self.assertEqual(response.status_code, 302)
+        # Whichever login page is configured — the OIDC provider's, or Django's
+        # own form where OIDC is off. Naming one of them here pinned the test to
+        # a deployment choice it does not care about.
+        self.assertIn(settings.LOGIN_URL, response["Location"])
+
+    def test_non_staff_is_redirected_to_login(self):
+        user = User.objects.create_user("member", "member@example.com", "pw")
+        response = media_protected(self._request(user), "bills/proof.pdf")
+        self.assertEqual(response.status_code, 302)
+
+    def test_inactive_staff_is_redirected_to_login(self):
+        user = User.objects.create_user("gone", "gone@example.com", "pw")
+        user.is_staff = True
+        user.is_active = False
+        user.save()
+        response = media_protected(self._request(user), "bills/proof.pdf")
+        self.assertEqual(response.status_code, 302)
+
+    @override_settings(DEBUG=False)
+    def test_staff_is_served_the_file(self):
+        user = User.objects.create_user("staff", "staff@example.com", "pw")
+        user.is_staff = True
+        user.save()
+        response = media_protected(self._request(user), "bills/proof.pdf")
+        self.assertEqual(response["X-Accel-Redirect"], "/protected/bills/proof.pdf")
+
+
+class BuiltinLoginPageTestCase(TestCase):
+    """Whether a password form is served depends on the deployment.
+
+    The OAuth2 authorization endpoint sends an anonymous visitor to
+    ``settings.LOGIN_URL``. Where an identity provider is configured that is the
+    provider's own page and this form must not exist; where one is not, Django's
+    form stands in, because the admin's own login lives under ``/kompass`` —
+    which the new frontend's router owns on its domain — and anything inside
+    ``i18n_patterns`` is answered with a locale redirect into that router.
+    """
+
+    @override_settings(OIDC_ENABLED=True)
+    def test_an_identity_provider_leaves_no_password_form_reachable(self):
+        # ModelBackend is always in AUTHENTICATION_BACKENDS, so a form served
+        # here would be a way around the provider's MFA and deprovisioning for
+        # anyone still holding a local password.
+        # The view's 404 makes LocaleMiddleware retry the prefixed path, which
+        # is not mounted either; what matters is that following the whole chain
+        # never arrives at something taking a password.
+        page = self.client.get("/accounts/login/", follow=True)
+        self.assertEqual(page.status_code, 404)
+        self.assertNotContains(page, 'name="password"', status_code=404)
+
+    @override_settings(OIDC_ENABLED=False)
+    def test_without_one_the_builtin_form_renders(self):
+        page = self.client.get("/accounts/login/")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'name="username"')
+        self.assertContains(page, 'name="password"')
+        self.assertContains(page, "csrfmiddlewaretoken")
+
+    @override_settings(OIDC_ENABLED=False)
+    def test_the_form_signs_a_user_in(self):
+        User.objects.create_user("anmelder", "anmelder@example.com", "ein-langes-pw-42")
+        r = self.client.post(
+            "/accounts/login/", {"username": "anmelder", "password": "ein-langes-pw-42"}
+        )
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], settings.LOGIN_REDIRECT_URL)
+
+    @override_settings(OIDC_ENABLED=False)
+    def test_the_form_is_not_behind_a_locale_prefix(self):
+        # A redirect to /de/accounts/login/ would land on the frontend's router
+        # when this is reached through the frontend's own domain.
+        self.assertEqual(self.client.get("/de/accounts/login/").status_code, 404)
+
+
+class BackChannelOAuthUrlsTestCase(TestCase):
+    """The POST-only OAuth2 endpoints answer without a language prefix.
+
+    ``/o/`` is mounted inside ``i18n_patterns``, so an unprefixed request is
+    answered with a redirect to ``/de/o/...``. The Fetch standard turns a POST
+    into a GET across a 302 and drops the body, so the SPA's code-for-token
+    exchange arrived as a bodiless GET — an unredeemable authorization code and
+    a login that could never finish.
+    """
+
+    def test_no_back_channel_endpoint_redirects_a_post(self):
+        for path in ("/o/token/", "/o/revoke_token/", "/o/introspect/"):
+            with self.subTest(path=path):
+                res = self.client.post(path, {"client_id": settings.FRONTEND_OAUTH_CLIENT_ID})
+                self.assertNotEqual(res.status_code, 302, res.get("Location", ""))
+
+    def test_the_spa_can_exchange_its_code_on_the_unprefixed_url(self):
+        # The id the provider matches on to require PKCE (see
+        # `OAUTH2_PROVIDER["PKCE_REQUIRED"]`), so this exercises the SPA's own
+        # flow rather than a laxer one. The redirect URI is passed explicitly:
+        # the command only falls back to its development defaults when it has
+        # no application to update.
+        client_id = settings.FRONTEND_OAUTH_CLIENT_ID
+        redirect_uri = "http://localhost:5173/callback"
+        call_command(
+            "ensure_frontend_oauth_app",
+            "--client-id",
+            client_id,
+            "--redirect-uri",
+            redirect_uri,
+        )
+
+        # The grant is created directly rather than driven through
+        # `/o/authorize/`: that view is unchanged here and needs a signed-in
+        # session, which where OIDC is configured `SessionRefresh` bounces to
+        # the identity provider. What this test is about is the POST.
+        verifier = "a" * 64
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .rstrip(b"=")
+            .decode()
+        )
+        Grant.objects.create(
+            user=User.objects.create_user("spa-nutzer", password="ein-langes-pw-42"),
+            code="ein-einmaliger-code",
+            application=Application.objects.get(client_id=client_id),
+            expires=timezone.now() + timedelta(minutes=10),
+            redirect_uri=redirect_uri,
+            scope="profile email",
+            code_challenge=challenge,
+            code_challenge_method="S256",
+        )
+
+        exchanged = self.client.post(
+            "/o/token/",
+            {
+                "grant_type": "authorization_code",
+                "code": "ein-einmaliger-code",
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+            },
+        )
+        self.assertEqual(exchanged.status_code, 200, exchanged.content)
+        self.assertIn("access_token", exchanged.json())
+
+
+class OAuthApplicationManagementTestCase(TestCase):
+    """Only a superuser may register or manage OAuth2 clients.
+
+    django-oauth-toolkit's application views admit any signed-in user, who
+    could then register a client with the password grant or any redirect URI.
+    The provider's own endpoints and a user's view of their own tokens stay as
+    they were.
+    """
+
+    # The session is opened through the model backend, so where OIDC is
+    # configured `SessionRefresh` does not send these GETs to the provider.
+    backend = "django.contrib.auth.backends.ModelBackend"
+
+    def setUp(self):
+        self.user = User.objects.create_user("nutzer", password="ein-langes-pw-42")
+        self.superuser = User.objects.create_superuser("chef", password="ein-langes-pw-42")
+        self.application = Application.objects.create(
+            name="Fremde App",
+            user=self.user,
+            client_type=Application.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.org/callback",
+            client_secret="test-secret",
+        )
+
+    def management_urls(self):
+        return [
+            reverse("oauth2_provider:list"),
+            reverse("oauth2_provider:register"),
+            reverse("oauth2_provider:detail", args=[self.application.pk]),
+            reverse("oauth2_provider:update", args=[self.application.pk]),
+            reverse("oauth2_provider:delete", args=[self.application.pk]),
+        ]
+
+    def test_a_signed_in_user_is_refused(self):
+        self.client.force_login(self.user, backend=self.backend)
+        for url in self.management_urls():
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+        registered = self.client.post(
+            reverse("oauth2_provider:register"),
+            {
+                "name": "Passwort-App",
+                "client_type": Application.CLIENT_CONFIDENTIAL,
+                "authorization_grant_type": Application.GRANT_PASSWORD,
+                "redirect_uris": "https://evil.example/callback",
+                "algorithm": "",
+            },
+        )
+        self.assertEqual(registered.status_code, 403)
+        self.assertFalse(Application.objects.filter(name="Passwort-App").exists())
+        deleted = self.client.post(reverse("oauth2_provider:delete", args=[self.application.pk]))
+        self.assertEqual(deleted.status_code, 403)
+        self.assertTrue(Application.objects.filter(pk=self.application.pk).exists())
+
+    def test_an_anonymous_visitor_is_sent_to_sign_in(self):
+        res = self.client.get(reverse("oauth2_provider:register"))
+        self.assertEqual(res.status_code, 302)
+        self.assertIn(settings.LOGIN_URL, res["Location"])
+
+    def test_a_superuser_may_manage_applications(self):
+        self.client.force_login(self.superuser, backend=self.backend)
+        for url in (reverse("oauth2_provider:list"), reverse("oauth2_provider:register")):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_a_user_still_sees_their_own_tokens(self):
+        self.client.force_login(self.user, backend=self.backend)
+        res = self.client.get(reverse("oauth2_provider:authorized-token-list"))
+        self.assertEqual(res.status_code, 200)
+
+    def test_the_authorization_endpoint_is_not_restricted(self):
+        self.client.force_login(self.user, backend=self.backend)
+        res = self.client.get(
+            reverse("oauth2_provider:authorize"),
+            {
+                "client_id": self.application.client_id,
+                "response_type": "code",
+                "redirect_uri": "https://example.org/callback",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
