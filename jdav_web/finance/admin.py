@@ -1,8 +1,9 @@
 import logging
-from functools import update_wrapper
 
 from contrib.admin import CommonAdminInlineMixin
 from contrib.admin import CommonAdminMixin
+from contrib.admin import extra_button
+from contrib.admin import ExtraButtonsMixin
 from django import forms
 from django.conf import settings
 from django.contrib import admin
@@ -12,20 +13,20 @@ from django.forms import ClearableFileInput
 from django.forms import Textarea
 from django.http import HttpResponseRedirect
 from django.shortcuts import render
-from django.urls import path
 from django.urls import reverse
 from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
 from members.pdf import render_tex_with_attachments
 from utils import get_member
 
+from .admin_rulesets import ObligationInline
+from .api.approval import approval_payload
 from .models import Bill
 from .models import BillOnStatementProxy
 from .models import Ledger
 from .models import Statement
 from .models import StatementConfirmed
 from .models import StatementSubmitted
-from .models import StatementUnSubmitted
 from .models import Transaction
 
 logger = logging.getLogger(__name__)
@@ -53,39 +54,9 @@ class BillOnStatementInline(CommonAdminInlineMixin, admin.TabularInline):
     form = BillOnStatementInlineForm
 
 
-def decorate_statement_view(model, perm=None):
-    def decorator(fun):
-        def aux(self, request, object_id):
-            try:
-                statement = model.objects.get(pk=object_id)
-            except model.DoesNotExist:
-                messages.error(request, _("Statement not found."))
-                return HttpResponseRedirect(
-                    reverse(
-                        "admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name)
-                    )
-                )
-            permitted = (
-                self.has_change_permission(request, statement)
-                if not perm
-                else request.user.has_perm(perm)
-            )
-            if not permitted:
-                messages.error(request, _("Insufficient permissions."))
-                return HttpResponseRedirect(
-                    reverse(
-                        "admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name)
-                    )
-                )
-            return fun(self, request, statement)
-
-        return aux
-
-    return decorator
-
-
 @admin.register(Statement)
-class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
+class StatementAdmin(ExtraButtonsMixin, CommonAdminMixin, admin.ModelAdmin):
+    documentation_url = "user_manual/finance.html"
     fields = ["short_description", "explanation", "excursion", "status"]
     list_display = ["__str__", "total_pretty", "created_by", "submitted_date", "status_badge"]
     list_filter = ["status"]
@@ -108,10 +79,39 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
             return False
         return super().has_delete_permission(request, obj)
 
+    def response_add(self, request, obj, post_url_continue=None):
+        if "_saveandsubmit" in request.POST:
+            return HttpResponseRedirect(
+                reverse(
+                    "admin:{}_{}_submit".format(self.opts.app_label, self.opts.model_name),
+                    args=(obj.pk,),
+                )
+            )
+        return super().response_add(request, obj, post_url_continue)
+
+    def response_change(self, request, obj):
+        if "_saveandsubmit" in request.POST and not obj.submitted:
+            return HttpResponseRedirect(
+                reverse(
+                    "admin:{}_{}_submit".format(self.opts.app_label, self.opts.model_name),
+                    args=(obj.pk,),
+                )
+            )
+        return super().response_change(request, obj)
+
     def save_model(self, request, obj, form, change):
         if not change and hasattr(request.user, "member"):
             obj.created_by = request.user.member
         super().save_model(request, obj, form, change)
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        extra_context = extra_context or {}
+        try:
+            obj = self.model.objects.get(pk=object_id)
+            extra_context["show_draft_notice"] = not obj.submitted
+        except self.model.DoesNotExist:
+            extra_context["show_draft_notice"] = False
+        return super().change_view(request, object_id, form_url, extra_context)
 
     def get_fields(self, request, obj=None):
         if obj is not None and obj.excursion:
@@ -133,49 +133,20 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
     def get_inlines(self, request, obj=None):
         if obj is None or not obj.submitted:
             return [BillOnStatementInline]
-        else:
-            return [BillOnSubmittedStatementInline, TransactionOnSubmittedStatementInline]
-
-    def get_urls(self):
-        urls = super().get_urls()
-
-        def wrap(view):
-            def wrapper(*args, **kwargs):
-                return self.admin_site.admin_view(view)(*args, **kwargs)
-
-            wrapper.model_admin = self
-            return update_wrapper(wrapper, view)
-
-        custom_urls = [
-            path(
-                "<path:object_id>/submit/",
-                wrap(self.submit_view),
-                name="{}_{}_submit".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
-                "<path:object_id>/overview/",
-                wrap(self.overview_view),
-                name="{}_{}_overview".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
-                "<path:object_id>/reduce_transactions/",
-                wrap(self.reduce_transactions_view),
-                name="{}_{}_reduce_transactions".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
-                "<path:object_id>/unconfirm/",
-                wrap(self.unconfirm_view),
-                name="{}_{}_unconfirm".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
-                "<path:object_id>/summary/",
-                wrap(self.statement_summary_view),
-                name="{}_{}_summary".format(self.opts.app_label, self.opts.model_name),
-            ),
+        # A submitted statement shows what the rules resolved, frozen, beside
+        # the transactions generated from it: the two have to agree, and this
+        # is where somebody checking that looks.
+        return [
+            BillOnSubmittedStatementInline,
+            ObligationInline,
+            TransactionOnSubmittedStatementInline,
         ]
-        return custom_urls + urls
 
-    @decorate_statement_view(StatementUnSubmitted)
+    @extra_button(
+        _("Submit"),
+        condition=lambda obj: not obj.submitted,
+        documentation_url="user_manual/finance.html",
+    )
     def submit_view(self, request, statement):
         if statement.submitted:  # pragma: no cover
             logger.error(
@@ -216,12 +187,20 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
             context = dict(
                 self.admin_site.each_context(request),
                 title=_("Submit statement"),
+                view_header=_("Submit"),
                 opts=self.opts,
                 statement=statement,
+                object=statement,
             )
             return render(request, "admin/submit_statement.html", context=context)
 
-    @decorate_statement_view(StatementSubmitted)
+    @extra_button(
+        _("Overview"),
+        condition=lambda obj: obj.submitted and not obj.confirmed,
+        permission="finance.process_statementsubmitted",
+        model=StatementSubmitted,
+        documentation_url="user_manual/finance.html",
+    )
     def overview_view(self, request, statement):
         if not statement.submitted:  # pragma: no cover
             logger.error(
@@ -238,7 +217,7 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
             "transaction_execution_confirm" in request.POST
             or "transaction_execution_confirm_and_send" in request.POST
         ):
-            res = statement.confirm(confirmer=get_member(request))
+            res = statement.confirm(confirmer=get_member(request), user=request.user)
             if not res:  # pragma: no cover
                 # this should NOT happen!
                 logger.error(
@@ -251,7 +230,8 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
                 )
                 return HttpResponseRedirect(
                     reverse(
-                        "admin:{}_{}_overview".format(self.opts.app_label, self.opts.model_name)
+                        "admin:{}_{}_overview".format(self.opts.app_label, self.opts.model_name),
+                        args=(statement.pk,),
                     )
                 )
 
@@ -287,8 +267,10 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
                 context = dict(
                     self.admin_site.each_context(request),
                     title=_("Statement confirmed"),
+                    view_header=_("Payment"),
                     opts=self.opts,
                     statement=statement,
+                    object=statement,
                 )
                 return render(request, "admin/confirmed_statement.html", context=context)
             elif res == Statement.NON_MATCHING_TRANSACTIONS:
@@ -324,6 +306,20 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
                         "The configured recipients for the allowance don't match the regulations. Please correct this on the excursion."
                     ),
                 )
+                return HttpResponseRedirect(
+                    reverse(
+                        "admin:{}_{}_overview".format(self.opts.app_label, self.opts.model_name),
+                        args=(statement.pk,),
+                    )
+                )
+            elif res == Statement.UNRESOLVED:
+                # The sixth state, and the reason it needs a branch of its own:
+                # the `else` below logs an internal bug and redirects with no
+                # message at all, so a treasurer pressing *Confirm* landed back
+                # on the list with nothing said. The rules' own account of what
+                # they could not settle is what `validity_display` carries, and
+                # it is the only thing here that can name the broken answer.
+                messages.error(request, statement.validity_display)
                 return HttpResponseRedirect(
                     reverse(
                         "admin:{}_{}_overview".format(self.opts.app_label, self.opts.model_name),
@@ -398,16 +394,24 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
         context = dict(
             self.admin_site.each_context(request),
             title=_("View submitted statement"),
+            view_header=_("Overview"),
             opts=self.opts,
             statement=statement,
+            object=statement,
             settings=settings,
             transaction_issues=statement.transaction_issues,
+            approval=approval_payload(statement, get_member(request)),
             **statement.template_context(),
         )
 
         return render(request, "admin/overview_submitted_statement.html", context=context)
 
-    @decorate_statement_view(StatementSubmitted)
+    @extra_button(
+        _("Reduce transactions"),
+        condition=lambda obj: obj.submitted and not obj.confirmed,
+        permission="finance.process_statementsubmitted",
+        include_redirect=True,
+    )
     def reduce_transactions_view(self, request, statement):
         statement.reduce_transactions()
         messages.success(
@@ -415,7 +419,12 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
         )
         return HttpResponseRedirect(request.GET["redirectTo"])
 
-    @decorate_statement_view(StatementConfirmed, perm="finance.may_manage_confirmed_statements")
+    @extra_button(
+        _("Unconfirm"),
+        condition=lambda obj: obj.confirmed,
+        permission="finance.may_manage_confirmed_statements",
+        documentation_url="user_manual/finance.html",
+    )
     def unconfirm_view(self, request, statement):
         if not statement.confirmed:  # pragma: no cover
             logger.error(f"unconfirm_view reached with unconfirmed statement {statement}.")
@@ -444,13 +453,22 @@ class StatementAdmin(CommonAdminMixin, admin.ModelAdmin):
         context = dict(
             self.admin_site.each_context(request),
             title=_("Unconfirm statement"),
+            view_header=_("Unconfirm"),
             opts=self.opts,
             statement=statement,
+            object=statement,
         )
 
         return render(request, "admin/unconfirm_statement.html", context=context)
 
-    @decorate_statement_view(StatementConfirmed, perm="finance.may_manage_confirmed_statements")
+    @extra_button(
+        _("Download summary"),
+        url_name="summary",
+        condition=lambda obj: obj.confirmed,
+        permission="finance.may_manage_confirmed_statements",
+        target="_blank",
+        model=StatementConfirmed,
+    )
     def statement_summary_view(self, request, statement):
         if not statement.confirmed:  # pragma: no cover
             logger.error(f"statement_summary_view reached with unconfirmed statement {statement}.")

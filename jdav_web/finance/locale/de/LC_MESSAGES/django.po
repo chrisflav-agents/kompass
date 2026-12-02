@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-12-07 09:35+0100\n"
+"POT-Creation-Date: 2026-10-18 18:22+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,11 +18,8 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-msgid "Statement not found."
-msgstr "Abrechnung nicht gefunden."
-
-msgid "Insufficient permissions."
-msgstr "Unzureichende Berechtigungen."
+msgid "Submit"
+msgstr "Einreichen"
 
 #, python-format
 msgid "%(name)s is already submitted."
@@ -41,6 +38,9 @@ msgstr "Kostenübersicht"
 
 msgid "Submit statement"
 msgstr "Rechnung einreichen"
+
+msgid "Overview"
+msgstr "Übersicht"
 
 #, python-format
 msgid "%(name)s is not yet submitted."
@@ -71,6 +71,9 @@ msgstr ""
 
 msgid "Statement confirmed"
 msgstr "Abrechnung abgewickelt"
+
+msgid "Payment"
+msgstr "Bezahlung"
 
 msgid ""
 "Transactions do not match the covered expenses. Please correct the mistakes "
@@ -129,9 +132,15 @@ msgstr ""
 msgid "View submitted statement"
 msgstr "Eingereichte Abrechnung einsehen"
 
+msgid "Reduce transactions"
+msgstr "Überweisungen minimieren"
+
 #, python-format
 msgid "Successfully reduced transactions for %(name)s."
 msgstr "Überweisungsträger für %(name)s minimiert."
+
+msgid "Unconfirm"
+msgstr "Bestätigung zurücknehmen"
 
 #, python-format
 msgid "%(name)s is not yet confirmed."
@@ -152,8 +161,156 @@ msgstr "Beleg herunterladen"
 msgid "Length"
 msgstr "Länge"
 
+msgid "Obligation"
+msgstr "Verbindlichkeit"
+
+msgid "Resolved payout"
+msgstr "Ermittelte Auszahlung"
+
+msgid "Statements"
+msgstr "Abrechnungen"
+
+#, python-format
+msgid "There is no ruleset at %(path)s."
+msgstr "Unter %(path)s liegt kein Regelwerk."
+
+#, python-format
+msgid "%(name)s was stored as a draft and is not active."
+msgstr "%(name)s wurde als Entwurf gespeichert und ist nicht aktiv."
+
+#, python-format
+msgid "%(name)s is now active."
+msgstr "%(name)s ist jetzt aktiv."
+
+msgid "Dry run"
+msgstr "Probelauf"
+
+#, python-format
+msgid "There is no statement %(id)s."
+msgstr "Es gibt keine Abrechnung %(id)s."
+
+msgid "Does not apply"
+msgstr "Nicht zutreffend"
+
+msgid "Overridden"
+msgstr "Übergangen"
+
+msgid "Signed"
+msgstr "Unterschrieben"
+
+msgid "Could not be resolved"
+msgstr "Nicht ermittelbar"
+
+msgid "Nobody may sign"
+msgstr "Niemand darf unterschreiben"
+
+msgid "Open"
+msgstr "Offen"
+
+msgid "Statement is not yet confirmed."
+msgstr "Diese Abrechnung ist noch nicht bestätigt."
+
+msgid "Filetype not supported."
+msgstr "Dieser Dateityp wird nicht unterstützt."
+
+#, python-format
+msgid "Please keep filesize under %(mb)s MiB."
+msgstr "Bitte halte die Dateigröße unter %(mb)s MiB."
+
+msgid "This excursion already has a statement."
+msgstr "Diese Ausfahrt hat bereits eine Abrechnung."
+
+msgid "This statement is not tied to an excursion."
+msgstr "Diese Abrechnung gehört zu keiner Ausfahrt."
+
+msgid "Submitted statements can no longer be edited."
+msgstr "Eingereichte Abrechnungen können nicht mehr bearbeitet werden."
+
+msgid "Statement is already submitted."
+msgstr "Diese Abrechnung wurde bereits eingereicht."
+
+msgid ""
+"The configured recipients of the allowance don't match the regulations. "
+"Please correct this and try again."
+msgstr ""
+"Die ausgewählten Empfänger*innen der Aufwandsentschädigung entsprechen nicht "
+"den Regularien. Bitte korrigiere das und versuche es erneut."
+
+msgid ""
+"The excursion is configured to claim LJP contributions. In that case, a "
+"proof must be uploaded for every bill."
+msgstr ""
+"Für diese Ausfahrt sollen LJP-Zuschüsse beantragt werden. Dafür muss zu "
+"jedem Beleg ein Scan hochgeladen sein."
+
+msgid "Only submitted, unconfirmed statements can be processed."
+msgstr ""
+"Nur eingereichte, noch nicht bestätigte Abrechnungen können bearbeitet "
+"werden."
+
+msgid "Statement already has transactions."
+msgstr "Für diese Abrechnung wurden bereits Buchungen erzeugt."
+
+msgid "Could not generate transactions. Ensure every covered bill has a payer."
+msgstr ""
+"Die Buchungen konnten nicht erzeugt werden. Bitte trage bei jedem "
+"übernommenen Beleg ein, wer ihn bezahlt hat."
+
+msgid "Statement is not ready to be confirmed."
+msgstr "Diese Abrechnung kann noch nicht bestätigt werden."
+
+msgid "Only submitted, unconfirmed statements can be rejected."
+msgstr ""
+"Nur eingereichte, noch nicht bestätigte Abrechnungen können abgelehnt werden."
+
+msgid "Statement is not confirmed."
+msgstr "Diese Abrechnung ist nicht bestätigt."
+
+msgid "Transactions can only be edited on submitted, unconfirmed statements."
+msgstr ""
+"Buchungen können nur bei eingereichten, noch nicht bestätigten Abrechnungen "
+"bearbeitet werden."
+
+msgid "An override has to say why."
+msgstr "Ein Übergehen muss begründet werden."
+
 msgid "Finance"
 msgstr "Finanzen"
+
+#, python-format
+msgid "These rules do not ask for %(key)s."
+msgstr "Diese Regeln fragen %(key)s nicht ab."
+
+msgid "Only youth leaders of this excursion may receive contributions."
+msgstr "Nur Leiter*innen dieser Ausfahrt können Zuschüsse erhalten."
+
+#, python-format
+msgid ""
+"This excursion only has up to %(approved_count)s approved youth leaders, but "
+"you listed %(entered_count)s."
+msgstr ""
+"Für diese Ausfahrt sind nur bis zu %(approved_count)s Leiter*innen "
+"genehmigt, du hast aber %(entered_count)s eingetragen."
+
+#, python-format
+msgid "%(label)s is not an amount of money."
+msgstr "%(label)s ist kein Geldbetrag."
+
+#, python-format
+msgid "%(label)s cannot be negative."
+msgstr "%(label)s darf nicht negativ sein."
+
+#, python-format
+msgid "%(label)s has to be an amount in whole cents, at most %(max)s."
+msgstr "%(label)s muss ein Betrag in ganzen Cent sein, höchstens %(max)s."
+
+#, python-format
+msgid "%(label)s is not a whole number."
+msgstr "%(label)s ist keine ganze Zahl."
+
+#, python-format
+msgid "%(label)s may be at most %(max)s."
+msgstr "%(label)s darf höchstens %(max)s sein."
 
 msgid "Name"
 msgstr "Name"
@@ -182,39 +339,38 @@ msgstr "Erklärung"
 msgid "Associated excursion"
 msgstr "Zugehörige Ausfahrt"
 
-msgid "Pay allowance to"
-msgstr "Aufwandsentschädigung auszahlen an"
-
-msgid "The youth leaders to which an allowance should be paid."
-msgstr ""
-"Die Jugendleiter*innen an die eine Aufwandsentschädigung ausgezahlt werden "
-"soll."
-
-msgid "Pay subsidy to"
-msgstr "Übernachtungs- und Fahrtkostenzuschüsse auszahlen an"
+msgid "Answers"
+msgstr "Antworten"
 
 msgid ""
-"The person that should receive the subsidy for night and travel costs. "
-"Typically the person who paid for them."
+"The answers to the questions the section's rules ask, by key. Which "
+"questions those are is the ruleset's declaration, so this is the only place "
+"a statement keeps them."
 msgstr ""
-"Die Person, die die Übernachtungs- und Fahrtkostenzuschüsse erhalten soll. "
-"Dies ist in der Regel die Person, die sie bezahlt hat."
-
-msgid "Pay ljp contributions to"
-msgstr "LJP-Zuschüsse auszahlen an"
-
-msgid ""
-"The person that should receive the ljp contributions for the participants. "
-"Should be only selected if an ljp request was submitted."
-msgstr ""
-"Die Person, die die LJP-Zuschüsse für die Teilnehmenden erhalten soll. Nur "
-"auswählen, wenn ein LJP-Antrag abgegeben wird."
-
-msgid "Price per night"
-msgstr "Preis pro Nacht"
+"Die Antworten auf die Fragen, die die Regeln der Sektion stellen, nach "
+"Schlüssel. Welche Fragen das sind, legt das Regelwerk fest; darum hält eine "
+"Abrechnung sie nur hier."
 
 msgid "Status"
 msgstr "Status"
+
+msgid "Settings snapshot"
+msgstr "Einstellungszwischenstand"
+
+msgid "Financial settings captured at time of submission/confirmation."
+msgstr "Gültige Finanzregeln bei Einreichung bzw. Bestätigung"
+
+msgid "Ruleset version"
+msgstr "Regelwerk-Version"
+
+msgid "Ruleset hash"
+msgstr "Regelwerk-Hash"
+
+msgid "Ruleset snapshot"
+msgstr "Regelwerk-Zwischenstand"
+
+msgid "The rules and numbers this statement was created under."
+msgstr "Die Regeln und Beträge, unter denen diese Abrechnung angelegt wurde."
 
 msgid "Submitted on"
 msgstr "Eingereicht am"
@@ -234,15 +390,9 @@ msgstr "Autorisiert von"
 msgid "Statement"
 msgstr "Abrechnung"
 
-msgid "Statements"
-msgstr "Abrechnungen"
-
 #, python-format
 msgid "Excursion %(excursion)s"
 msgstr "Ausfahrt %(excursion)s"
-
-msgid "Ready to confirm"
-msgstr "Bereit zur Abwicklung"
 
 #, python-format
 msgid "Allowance for %(excu)s"
@@ -258,6 +408,60 @@ msgstr "reduziert um Org-Beitrag"
 #, python-format
 msgid "LJP-Contribution %(excu)s"
 msgstr "LJP-Zuschuss %(excu)s"
+
+msgid "Ready to confirm"
+msgstr "Bereit zur Abwicklung"
+
+msgid "At least one transaction has no ledger configured."
+msgstr "Mindestens eine Buchung hat noch kein Konto. Bitte trage das nach."
+
+msgid "The transactions do not match the calculated costs."
+msgstr "Die Buchungen stimmen nicht mit den berechneten Kosten überein."
+
+msgid "The members receiving the allowance don't match the regulations."
+msgstr ""
+"Die Empfänger*innen der Aufwandsentschädigung entsprechen nicht den "
+"Regularien."
+
+msgid "The total of all transactions differs from the calculated total payout."
+msgstr ""
+"Die Summe aller Buchungen weicht von der berechneten Auszahlungssumme ab."
+
+msgid "Everything is correct."
+msgstr "Alles in Ordnung."
+
+msgid ""
+"The section's rules could not settle this statement. Check the answers it "
+"gives."
+msgstr ""
+"Die Regeln der Sektion konnten diese Abrechnung nicht auflösen. Prüfe die "
+"Antworten, die sie gibt."
+
+msgid "Only submitted, unconfirmed statements can be approved."
+msgstr ""
+"Nur eingereichte, noch nicht abgewickelte Abrechnungen können freigegeben "
+"werden."
+
+#, python-format
+msgid "This statement has no approval step called %(name)s."
+msgstr "Diese Abrechnung hat keinen Freigabeschritt namens %(name)s."
+
+msgid ""
+"The rules are not asking for this approval step, so there is nothing to "
+"override."
+msgstr ""
+"Die Regeln fordern diesen Freigabeschritt nicht; es gibt also nichts zu "
+"übergehen."
+
+msgid ""
+"The section's rules could not say who may sign this approval step, so it "
+"cannot be overridden either."
+msgstr ""
+"Die Regeln der Sektion konnten nicht ermitteln, wer diesen Freigabeschritt "
+"unterschreiben darf; er kann daher auch nicht übergangen werden."
+
+msgid "The section's rules exclude you from this approval step."
+msgstr "Die Regeln der Sektion schließen dich von diesem Freigabeschritt aus."
 
 msgid "Total"
 msgstr "Gesamtbetrag"
@@ -309,7 +513,7 @@ msgid "Reference"
 msgstr "Verwendungszweck"
 
 msgid "Recipient"
-msgstr "Empfänger"
+msgstr "Empfänger*in"
 
 msgid "Paid"
 msgstr "Bezahlt"
@@ -320,11 +524,312 @@ msgstr "Überweisung"
 msgid "Transactions"
 msgstr "Überweisungen"
 
-msgid "Home"
-msgstr "Start"
+msgid "Member"
+msgstr "Mitglied"
 
-msgid "Paiment"
-msgstr "Bezahlung"
+msgid "Section"
+msgstr "Sektion"
+
+msgid "Participants"
+msgstr "Teilnehmende"
+
+msgid "Draft (not activated)"
+msgstr "Entwurf (nicht aktiviert)"
+
+msgid "Active"
+msgstr "Aktiv"
+
+msgid "Retired"
+msgstr "Abgelöst"
+
+msgid "Hash"
+msgstr "Hash"
+
+msgid "Manifest"
+msgstr "Manifest"
+
+msgid "One SHA-256 per file of the ruleset, keyed by relative path."
+msgstr "Ein SHA-256 pro Datei des Regelwerks, nach relativem Pfad."
+
+msgid "Sources"
+msgstr "Quelltexte"
+
+msgid "The ruleset's whole source closure, keyed by relative path."
+msgstr "Der gesamte Quelltext des Regelwerks, nach relativem Pfad."
+
+msgid "Revision"
+msgstr "Revision"
+
+msgid "The commit the sources were read from, where there is one."
+msgstr ""
+"Der Commit, aus dem die Quelltexte gelesen wurden, sofern es einen gibt."
+
+msgid "Engine version"
+msgstr "Engine-Version"
+
+msgid "The Kompass and interpreter version the sources were imported into."
+msgstr ""
+"Die Kompass- und Interpreter-Version, in die die Quelltexte importiert "
+"wurden."
+
+msgid "Context version"
+msgstr "Kontext-Version"
+
+msgid "Parameters"
+msgstr "Parameter"
+
+msgid "The section's numbers, as exact decimal strings."
+msgstr "Die Beträge der Sektion, als exakte Dezimalzahlen in Textform."
+
+msgid "State"
+msgstr "Zustand"
+
+msgid "Problems"
+msgstr "Probleme"
+
+msgid "Why this version was not activated, where it was not."
+msgstr "Warum diese Version nicht aktiviert wurde, sofern sie es nicht wurde."
+
+msgid "Valid from"
+msgstr "Gültig ab"
+
+msgid "Valid to"
+msgstr "Gültig bis"
+
+msgid "Imported on"
+msgstr "Importiert am"
+
+msgid "Activated on"
+msgstr "Aktiviert am"
+
+msgid "Retired on"
+msgstr "Abgelöst am"
+
+msgid ""
+"When Kompass stopped applying this version — transaction time, beside 'Valid "
+"to', which is when its rules ceased to be in force. The two are the same "
+"instant unless a correction was backdated, and then the difference is the "
+"whole record."
+msgstr ""
+"Wann Kompass diese Fassung nicht mehr angewendet hat — der Zeitpunkt der "
+"Kenntnisnahme, neben „Gültig bis“, dem Zeitpunkt, zu dem ihre Regeln außer "
+"Kraft getreten sind. Beide sind derselbe Zeitpunkt, außer bei einer "
+"rückdatierten Korrektur — und dann ist der Unterschied der eigentliche "
+"Nachweis."
+
+msgid "Cases passed on"
+msgstr "Testfälle bestanden am"
+
+msgid "Supersedes"
+msgstr "Ersetzt Version"
+
+msgid "Ruleset versions"
+msgstr "Regelwerk-Versionen"
+
+msgid "Role"
+msgstr "Rolle"
+
+msgid "The name the section's rules read this role under, e.g. 'kassenwart'."
+msgstr ""
+"Der Name, unter dem die Regeln der Sektion diese Rolle lesen, z.B. "
+"„kassenwart“."
+
+msgid "Comment"
+msgstr "Kommentar"
+
+msgid "Role assignment"
+msgstr "Rollenzuordnung"
+
+msgid "Role assignments"
+msgstr "Rollenzuordnungen"
+
+msgid "Position"
+msgstr "Position"
+
+msgid "The order the rules produced this transfer in."
+msgstr "Die Reihenfolge, in der die Regeln diese Zahlung erzeugt haben."
+
+msgid "Owed by"
+msgstr "Geschuldet von"
+
+msgid "Owed by (member)"
+msgstr "Geschuldet von (Mitglied)"
+
+msgid "Owed by (name)"
+msgstr "Geschuldet von (Name)"
+
+msgid "Owed to"
+msgstr "Geschuldet an"
+
+msgid "Owed to (member)"
+msgstr "Geschuldet an (Mitglied)"
+
+msgid "Owed to (name)"
+msgstr "Geschuldet an (Name)"
+
+msgid "Amount in cents"
+msgstr "Betrag in Cent"
+
+msgid "Category"
+msgstr "Kategorie"
+
+msgid "Label"
+msgstr "Bezeichnung"
+
+msgid "Rule"
+msgstr "Regel"
+
+msgid "Rule version"
+msgstr "Regel-Version"
+
+msgid "The hash of the ruleset version that produced this row."
+msgstr "Der Hash der Regelwerk-Version, die diese Zeile erzeugt hat."
+
+msgid "Computed on"
+msgstr "Berechnet am"
+
+msgid "Frozen on"
+msgstr "Festgeschrieben am"
+
+msgid ""
+"Set when the statement was handed in. A frozen row is never changed: where "
+"the payout had to be resolved again, this row is superseded and the new one "
+"is written beside it."
+msgstr ""
+"Wird beim Einreichen gesetzt. Eine festgeschriebene Zeile wird nie geändert: "
+"Musste die Auszahlung neu ermittelt werden, wird diese Zeile ersetzt und die "
+"neue daneben geschrieben."
+
+msgid "Superseded on"
+msgstr "Ersetzt am"
+
+msgid "Set when a later resolution replaced this row. It is kept, not deleted."
+msgstr ""
+"Wird gesetzt, wenn eine spätere Ermittlung diese Zeile ersetzt hat. Sie "
+"bleibt erhalten und wird nicht gelöscht."
+
+msgid "Obligations"
+msgstr "Verbindlichkeiten"
+
+msgid "Signed by"
+msgstr "Unterschrieben von"
+
+msgid "Signed by account"
+msgstr "Unterschrieben vom Konto"
+
+msgid ""
+"The account that signed. Recorded beside the member so that a signature from "
+"an administrator with no member record is still one signature from one "
+"person rather than an anonymous tally."
+msgstr ""
+"Das Konto, das unterschrieben hat. Wird neben dem Mitglied festgehalten, "
+"damit die Unterschrift eines Administrators ohne Mitgliedseintrag die "
+"Unterschrift einer Person bleibt und nicht eine anonyme Zählung wird."
+
+msgid "Signed on"
+msgstr "Unterschrieben am"
+
+msgid "Note"
+msgstr "Notiz"
+
+msgid "Approval"
+msgstr "Freigabe"
+
+msgid "Approvals"
+msgstr "Freigaben"
+
+msgid "Description"
+msgstr "Beschreibung"
+
+msgid "Applicable"
+msgstr "Zutreffend"
+
+msgid "Signatures required"
+msgstr "Benötigte Unterschriften"
+
+msgid "Eligible members"
+msgstr "Berechtigte Mitglieder"
+
+msgid "Who the rules named, re-checked against the permission system."
+msgstr "Wen die Regeln benannt haben, erneut gegen die Berechtigungen geprüft."
+
+msgid "Excluded"
+msgstr "Ausgeschlossen"
+
+msgid "Who a forbid or the permission check removed, and which one."
+msgstr ""
+"Wen ein Ausschluss oder die Berechtigungsprüfung entfernt hat, und welcher."
+
+msgid "Satisfied"
+msgstr "Erfüllt"
+
+msgid "Whether the signatures this constraint asks for are in."
+msgstr "Ob die Unterschriften vorliegen, die diese Anforderung verlangt."
+
+msgid "Overridden by"
+msgstr "Übergangen von"
+
+msgid "Overridden on"
+msgstr "Übergangen am"
+
+msgid "Reason for the override"
+msgstr "Begründung für das Übergehen"
+
+msgid "Withdrawn override"
+msgstr "Entfallenes Übergehen"
+
+msgid ""
+"Why an override recorded on this step did not carry onto this row: a rule "
+"now excludes the person who gave it, or the step can no longer be resolved, "
+"or it is not being asked for here. The override itself is on the row this "
+"one replaced, which is kept."
+msgstr ""
+"Warum ein für diesen Schritt festgehaltenes Übergehen nicht auf diese Zeile "
+"übernommen wurde: eine Regel schließt inzwischen aus, wer es erklärt hat, "
+"oder der Schritt kann nicht mehr aufgelöst werden, oder er wird hier nicht "
+"gefordert. Das Übergehen selbst steht auf der Zeile, die diese ersetzt hat, "
+"und bleibt erhalten."
+
+msgid ""
+"Why the rules could not say who may sign this. A constraint with a reason "
+"here names nobody and is satisfied by nobody: a broken rule may not be "
+"signed away."
+msgstr ""
+"Warum die Regeln nicht sagen konnten, wer hier unterschreiben darf. Eine "
+"Anforderung mit einer Begründung hier nennt niemanden und wird von niemandem "
+"erfüllt: eine fehlerhafte Regel darf nicht durchgewinkt werden."
+
+msgid ""
+"Set when a later resolution replaced this row. It is kept, not deleted: who "
+"signed a step off against the rules, and why, is a record no edit elsewhere "
+"may destroy."
+msgstr ""
+"Wird gesetzt, wenn eine spätere Ermittlung diese Zeile ersetzt hat. Sie "
+"bleibt erhalten und wird nicht gelöscht: wer einen Schritt gegen die Regeln "
+"freigegeben hat und warum, ist ein Nachweis, den keine andere Bearbeitung "
+"zerstören darf."
+
+msgid "Approval constraint"
+msgstr "Freigabe-Anforderung"
+
+msgid "Approval constraints"
+msgstr "Freigabe-Anforderungen"
+
+msgid "Signatures"
+msgstr "Unterschriften"
+
+msgid ""
+"The section's rules ask for these signatures before the money moves. One "
+"signature counts towards every step it satisfies."
+msgstr ""
+"Die Regeln der Sektion verlangen diese Unterschriften, bevor Geld fließt. "
+"Eine Unterschrift zählt für jeden Schritt, den sie erfüllt."
+
+msgid "Step"
+msgstr "Schritt"
+
+msgid "May sign"
+msgstr "Darf unterschreiben"
 
 msgid "Paying statement"
 msgstr "Rechnung bezahlen"
@@ -360,8 +865,61 @@ msgstr "Nur bestätigen"
 msgid "Confirm and send receipt to office"
 msgstr "Bestätigen und Beleg an die Geschäftsstelle senden"
 
-msgid "Overview"
-msgstr "Übersicht"
+msgid "Import from configuration"
+msgstr "Aus der Konfiguration importieren"
+
+#, python-format
+msgid ""
+"The section's rules are read from %(path)s. Importing an unchanged package "
+"changes nothing: it hashes to the version that is already stored."
+msgstr ""
+"Die Regeln der Sektion werden aus %(path)s gelesen. Ein unverändertes Paket "
+"erneut zu importieren ändert nichts: es hat denselben Hash wie die schon "
+"gespeicherte Version."
+
+#, python-format
+msgid "What %(version)s would make of a statement"
+msgstr "Was %(version)s aus einer Abrechnung machen würde"
+
+msgid ""
+"Nothing is written: the statement keeps its own version and its own payout. "
+"This is how a rule change is tried against a real trip before anybody "
+"activates it."
+msgstr ""
+"Es wird nichts geschrieben: die Abrechnung behält ihre eigene Version und "
+"ihre eigene Auszahlung. So wird eine Regeländerung an einer echten Ausfahrt "
+"ausprobiert, bevor sie jemand aktiviert."
+
+msgid "Transfers"
+msgstr "Zahlungen"
+
+msgid "Questions it would ask"
+msgstr "Welche Angaben es erfragen würde"
+
+msgid "optional"
+msgstr "optional"
+
+msgid "Checks"
+msgstr "Prüfungen"
+
+#, python-format
+msgid "%(counter)s signature"
+msgid_plural "%(counter)s signatures"
+msgstr[0] "%(counter)s Unterschrift"
+msgstr[1] "%(counter)s Unterschriften"
+
+msgid "not applicable"
+msgstr "nicht zutreffend"
+
+msgid "Back"
+msgstr "Zurück"
+
+msgid ""
+"This statement is still a draft. It needs to be submitted before it can be "
+"processed further."
+msgstr ""
+"Diese Abrechnung ist noch ein Entwurf. Reiche sie ein, damit sie weiter "
+"bearbeitet werden kann."
 
 msgid "Covered by association"
 msgstr "Vom Verein übernommen"
@@ -376,9 +934,8 @@ msgstr "Ausfahrt"
 #, python-format
 msgid "This excursion featured %(staff_count)s youth leader(s), each costing"
 msgstr ""
-"Diese Ausfahrt hatte %(staff_count)s genehmigte Jugendleiter*innen. Für "
-"jede*n besteht ein Anspruch auf folgende Zuschüsse und "
-"Aufwandsentschädigungen:"
+"Diese Ausfahrt hatte %(staff_count)s genehmigte Leiter*innen. Für jede*n "
+"besteht ein Anspruch auf folgende Zuschüsse und Aufwandsentschädigungen:"
 
 #, python-format
 msgid ""
@@ -429,8 +986,8 @@ msgid ""
 "Only %(allowances_paid)s of the %(real_staff_count)s youth leaders have "
 "requested the outpayment of their allowance."
 msgstr ""
-"Achtung: Nur für %(allowances_paid)s der %(real_staff_count)s "
-"Jugendleiter*innen wird die Aufwandsentschädigung abgerufen."
+"Achtung: Nur für %(allowances_paid)s der %(real_staff_count)s Leiter*innen "
+"wird die Aufwandsentschädigung abgerufen."
 
 msgid ""
 "No receivers of the allowance were provided. Allowance will not be used."
@@ -444,7 +1001,7 @@ msgid ""
 "should be paid to:"
 msgstr ""
 "Die Zuschüsse für Übernachtungs- und Fahrtkosten von %(total_subsidies)s€ "
-"für alle Jugendleiter*innen sollen ausgezahlt werden an:"
+"für alle Leiter*innen sollen ausgezahlt werden an:"
 
 msgid ""
 "No receivers of the subsidies were provided. Subsidies will not be used."
@@ -474,18 +1031,18 @@ msgstr "LJP-Zuschüsse"
 msgid ""
 " The youth leaders have documented interventions worth of "
 "%(total_seminar_days)s seminar\n"
-"days for %(participant_count)s eligible participants. Taking into account "
-"the maximum contribution quota\n"
+"days for %(ljp_participant_count)s eligible participants. Taking into "
+"account the maximum contribution quota\n"
 "of 90%% and possible taxes (%(ljp_tax)s%%), this results in a total of "
 "%(paid_ljp_contributions)s€.\n"
 "Once their proposal was approved, the ljp contributions of should be paid to:"
 msgstr ""
-"Jugendleiter*innen haben Lerneinheiten für insgesamt %(total_seminar_days)s "
-"Seminartage und für %(participant_count)s Teilnehmende dokumentiert. Unter "
-"Einbezug der maximalen Förderquote von 90%% und möglichen Steuern "
-"(%(ljp_tax)s%%), ergibt sich ein auszuzahlender Betrag von "
-"%(paid_ljp_contributions)s€. Sobald der LJP-Antrag geprüft ist, können LJP-"
-"Zuschüsse ausbezahlt werden an:"
+"Leiter*innen haben Lerneinheiten für insgesamt %(total_seminar_days)s "
+"Seminartage und für %(ljp_participant_count)s Teilnehmende mit Anspruch auf "
+"LJP-Zuschüsse dokumentiert. Unter Einbezug der maximalen Förderquote von "
+"90%% und möglichen Steuern (%(ljp_tax)s%%), ergibt sich ein auszuzahlender "
+"Betrag von %(paid_ljp_contributions)s€. Sobald der LJP-Antrag geprüft ist, "
+"können LJP-Zuschüsse ausbezahlt werden an:"
 
 msgid "Summary"
 msgstr "Zusammenfassung"
@@ -547,9 +1104,6 @@ msgstr "Ablehnen"
 msgid "Cancel"
 msgstr "Abbruch"
 
-msgid "Submit"
-msgstr "Einreichen"
-
 msgid "Submit to the finance department"
 msgstr "Beim Finanzreferat einreichen"
 
@@ -567,9 +1121,6 @@ msgstr ""
 "Möchtest du die Abrechnung beim Finanzreferat einreichen? Wenn du "
 "fortschreitest, sind keine weiteren Änderungen an der Abrechnung möglich."
 
-msgid "Unconfirm"
-msgstr "Bestätigung zurücknehmen"
-
 msgid ""
 "You are entering risk zone! Do you really want to manually set this "
 "statement back to unconfirmed?"
@@ -583,3 +1134,9 @@ msgid ""
 msgstr ""
 "Mir ist bewusst, dass das keine Standardprozedur ist und das dies die "
 "Integrität der Daten zerstören kann."
+
+msgid "Insufficient permissions."
+msgstr "Unzureichende Berechtigungen."
+
+msgid "Statement not found."
+msgstr "Abrechnung nicht gefunden."
