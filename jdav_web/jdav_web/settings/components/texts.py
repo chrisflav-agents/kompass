@@ -218,6 +218,9 @@ Dort kannst du deine Daten nach Eingabe eines Passworts überprüfen und ggf. ä
 Passwort ist dein Geburtsdatum. Wäre dein Geburtsdatum zum Beispiel der 4. Januar 1942,
 so wäre dein Passwort: 04.01.1942
 
+Halte bitte deinen DAV Mitgliedsausweis bereit, denn die Angabe deiner DAV Mitgliedsnummer
+ist für die Rückmeldung verpflichtend.
+
 Falls du nicht innerhalb von 30 Tagen deine Daten bestätigst, gehen wir davon aus, dass du nicht mehr Teil
 unserer Jugendarbeit sein möchtest. Dein Platz wird dann weitervergeben, deine Daten aus unserer Datenbank
 gelöscht und du erhälst in Zukunft keine Mails mehr von uns.
@@ -272,6 +275,78 @@ und wähle ein Passwort.
 {{link}}
 
 Bei Fragen, wende dich gerne an {RESPONSIBLE_MAIL}.
+
+Viele Grüße
+Deine JDAV {SEKTION}""".format(SEKTION=SEKTION, RESPONSIBLE_MAIL=RESPONSIBLE_MAIL),
+)
+
+
+PASSWORD_RESET_TEXT = get_text(
+    "password_reset",
+    default="""Hallo {{name}},
+
+du hast eine Anfrage zum Zurücksetzen deines Passworts für Kompass erhalten. Folge bitte dem
+folgenden Link, um ein neues Passwort zu wählen.
+
+{{link}}
+
+Bei Fragen, wende dich gerne an {RESPONSIBLE_MAIL}.
+
+Viele Grüße
+Deine JDAV {SEKTION}""".format(SEKTION=SEKTION, RESPONSIBLE_MAIL=RESPONSIBLE_MAIL),
+)
+
+
+TWO_FACTOR_LOCKED_TEXT = get_text(
+    "two_factor_locked",
+    default="""Hallo {{name}},
+
+für dein Kompass-Konto gab es zu viele fehlgeschlagene Anmelde- oder Bestätigungsversuche.
+Die Anmeldung mit zweitem Faktor ist deshalb vorübergehend gesperrt.
+
+Warst du das nicht, ändere bitte so bald wie möglich dein Passwort und wende dich an
+{RESPONSIBLE_MAIL}.
+
+Viele Grüße
+Deine JDAV {SEKTION}""".format(SEKTION=SEKTION, RESPONSIBLE_MAIL=RESPONSIBLE_MAIL),
+)
+
+
+TWO_FACTOR_REMOVED_TEXT = get_text(
+    "two_factor_removed",
+    default="""Hallo {{name}},
+
+von deinem Kompass-Konto wurde der zweite Faktor „{{factor}}“ entfernt.
+
+Warst du das nicht, wende dich bitte sofort an {RESPONSIBLE_MAIL}.
+
+Viele Grüße
+Deine JDAV {SEKTION}""".format(SEKTION=SEKTION, RESPONSIBLE_MAIL=RESPONSIBLE_MAIL),
+)
+
+
+TWO_FACTOR_ADDED_TEXT = get_text(
+    "two_factor_added",
+    default="""Hallo {{name}},
+
+zu deinem Kompass-Konto wurde am {{time}} der zweite Faktor „{{factor}}“ hinzugefügt.
+{{tokens}}
+Warst du das nicht? Wende dich sofort an die Administration: {RESPONSIBLE_MAIL}.
+
+Viele Grüße
+Deine JDAV {SEKTION}""".format(SEKTION=SEKTION, RESPONSIBLE_MAIL=RESPONSIBLE_MAIL),
+)
+
+
+TWO_FACTOR_RESET_TEXT = get_text(
+    "two_factor_reset",
+    default="""Hallo {{name}},
+
+die Zwei-Faktor-Authentifizierung deines Kompass-Kontos wurde zurückgesetzt: Alle zweiten
+Faktoren und Wiederherstellungscodes wurden entfernt, und zur Anmeldung genügt wieder dein
+Passwort. Richte am besten gleich wieder einen zweiten Faktor ein.
+
+Hast du das nicht veranlasst, wende dich bitte sofort an {RESPONSIBLE_MAIL}.
 
 Viele Grüße
 Deine JDAV {SEKTION}""".format(SEKTION=SEKTION, RESPONSIBLE_MAIL=RESPONSIBLE_MAIL),
@@ -347,4 +422,201 @@ wurden wie beschrieben ausgeführt.
 
 Viele Grüße
 Euer KOMPASS""",
+)
+
+
+MATERIAL_RESERVATION_CONFIRMED_TEXT = get_text(
+    "material_reservation_confirmed",
+    default="""Hallo {name},
+
+für dich ist vom {start} bis zum {end} folgendes Material reserviert:
+
+{parts}
+
+Deine Reservierungen und dein Material findest du hier:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_REQUEST_TEXT = get_text(
+    "material_request",
+    default="""Hallo {name},
+
+{borrower} fragt vom {start} bis zum {end} folgendes Material der Gruppe {group} an:
+
+{parts}
+
+Bitte gib die Anfrage frei oder lehne sie ab:
+
+{link}
+
+Ohne Antwort bis zum Beginn wird die Anfrage automatisch abgelehnt.
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_REQUEST_RECEIVED_TEXT = get_text(
+    "material_request_received",
+    default="""Hallo {name},
+
+du hast vom {start} bis zum {end} folgendes Material angefragt:
+
+{parts}
+
+Ein Teil davon gehört {groups}. Sobald dort entschieden ist, bekommst du Bescheid.
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_REQUEST_APPROVED_TEXT = get_text(
+    "material_request_approved",
+    default="""Hallo {name},
+
+deine Materialanfrage vom {start} bis zum {end} wurde freigegeben:
+
+{parts}
+
+Kommentar: {comment}
+
+Deine Reservierungen findest du hier:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_REQUEST_DECLINED_TEXT = get_text(
+    "material_request_declined",
+    default="""Hallo {name},
+
+deine Materialanfrage vom {start} bis zum {end} wurde leider abgelehnt:
+
+{parts}
+
+Kommentar: {comment}
+
+Vielleicht findest du anderes Material hier:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_HOLDER_NOTICE_TEXT = get_text(
+    "material_holder_notice",
+    default="""Hallo {name},
+
+{borrower} hat ab dem {start} Material reserviert, das gerade bei dir ist:
+
+{parts}
+
+Bitte bring es rechtzeitig zurück oder gib es direkt weiter. Dein Material findest du hier:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_PICKUP_REMINDER_TEXT = get_text(
+    "material_pickup_reminder",
+    default="""Hallo {name},
+
+morgen beginnt deine Materialreservierung bis zum {end}:
+
+{parts}
+
+Beim Abholen trägst du die Teile hier aus:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_RETURN_REMINDER_TEXT = get_text(
+    "material_return_reminder",
+    default="""Hallo {name},
+
+folgendes Material ist am {due} zurückzugeben:
+
+{parts}
+
+Bitte bring es zurück und trage die Rückgabe hier ein:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_INSPECTION_REMINDER_TEXT = get_text(
+    "material_inspection_reminder",
+    default="""Hallo {name},
+
+bei folgendem PSA-Material, das gerade bei dir ist, steht bald die Prüfung an
+oder ist schon überfällig:
+
+{parts}
+
+Bitte gib es rechtzeitig vor dem Termin beim Materialteam zur Prüfung ab.
+Ansprechpersonen:
+
+{contacts}
+
+Erreichen kannst du das Materialteam über den Materialbereich:
+
+{material}
+
+Abgeben kannst du es auch hier:
+
+{locations}
+
+Dein Material findest du hier:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+MATERIAL_PIECE_RETIRED_TEXT = get_text(
+    "material_piece_retired",
+    default="""Hallo {name},
+
+{part} aus deiner Reservierung vom {start} bis zum {end} wurde aus dem Bestand
+genommen, und kein anderes Teil ist in diesem Zeitraum frei. Deine Reservierung umfasst jetzt noch:
+
+{parts}
+
+Ist nichts mehr übrig, ist die Reservierung storniert. Vielleicht findest du
+anderes Material hier:
+
+{link}
+
+Viele Grüße
+Dein KOMPASS""",
+)
+
+FEEDBACK_RESPONSE_TEXT = get_text(
+    "feedback_response",
+    default="""Hallo {name},
+
+vielen Dank für dein Feedback! {responder} hat dir geantwortet:
+
+{response}
+{status}
+Du hattest geschrieben:
+
+{message}
+
+Viele Grüße
+Dein KOMPASS""",
 )
