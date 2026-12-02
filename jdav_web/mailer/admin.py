@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib import admin
 from django.contrib import messages
 from django.contrib.admin import helpers
+from django.contrib.admin.views.main import ChangeList
 from django.shortcuts import render
 from django.utils.translation import gettext_lazy as _
 from members.admin import FilteredMemberFieldMixin
@@ -15,8 +16,10 @@ from rules.contrib.admin import ObjectPermissionsModelAdmin
 from .mailutils import NOT_SENT
 from .mailutils import PARTLY_SENT
 from .models import Attachment
+from .models import DeliveryAttempt
 from .models import EmailAddress
 from .models import EmailAddressForm
+from .models import MailDeliveryState
 from .models import Message
 from .models import MessageForm
 
@@ -44,6 +47,13 @@ class EmailAddressAdmin(FilteredMemberFieldMixin, admin.ModelAdmin):
     form = EmailAddressForm
 
 
+class MessageChangeList(ChangeList):
+    def get_results(self, request):
+        super().get_results(request)
+        # the recipients column would otherwise query every row on its own
+        Message.prefetch_recipients(self.result_list)
+
+
 class MessageAdmin(
     FilteredMemberFieldMixin,
     CommonAdminMixin,
@@ -57,6 +67,7 @@ class MessageAdmin(
         "get_recipients",
         "sent",
     )
+    list_select_related = ("to_freizeit", "to_notelist")
     search_fields = ("subject",)
     list_filter = ("sent",)
     change_form_template = "mailer/change_form.html"
@@ -70,6 +81,9 @@ class MessageAdmin(
     actions = ["send_message"]
     form = MessageForm
     filter_horizontal = ("to_members", "reply_to")
+
+    def get_changelist(self, request, **kwargs):
+        return MessageChangeList
 
     def save_model(self, request, obj, form, change):
         if not change and hasattr(request.user, "member"):
@@ -154,3 +168,37 @@ def submit_message(msg, request):
 
 admin.site.register(Message, MessageAdmin)
 admin.site.register(EmailAddress, EmailAddressAdmin)
+
+
+class MailDeliveryStateAdmin(admin.ModelAdmin):
+    """Which forwarding targets are failing, and why."""
+
+    list_display = ("email", "suspended", "hard_bounces", "soft_bounces", "last_bounce_at")
+    list_filter = ("suspended",)
+    search_fields = ("email",)
+    readonly_fields = ("last_bounce_at", "last_bounce_status", "last_bounce_detail")
+
+    @admin.action(description=_("Reactivate forwarding to the selected addresses"))
+    def reactivate(self, request, queryset):
+        updated = queryset.update(suspended=False, hard_bounces=0, soft_bounces=0)
+        messages.success(request, _("Reactivated %(count)d addresses.") % {"count": updated})
+
+    actions = ["reactivate"]
+
+
+class DeliveryAttemptAdmin(admin.ModelAdmin):
+    """Audit trail of forwarded copies, one row per target address."""
+
+    list_display = ("created_at", "address", "recipient", "subject", "sent_at", "bounced_at")
+    list_filter = ("address",)
+    search_fields = ("recipient", "subject", "message_id", "envelope_from")
+    readonly_fields = tuple(
+        field.name for field in DeliveryAttempt._meta.fields if field.name != "id"
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+
+admin.site.register(MailDeliveryState, MailDeliveryStateAdmin)
+admin.site.register(DeliveryAttempt, DeliveryAttemptAdmin)
