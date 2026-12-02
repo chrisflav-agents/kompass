@@ -13,6 +13,8 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from finance.testing import also
+from finance.testing import answer
 from members.models import Freizeit
 from members.models import GEMEINSCHAFTS_TOUR
 from members.models import MALE
@@ -22,6 +24,7 @@ from members.tests.utils import create_custom_user
 
 from ..admin import StatementAdmin
 from ..admin import TransactionAdmin
+from ..engine import freeze as freeze_obligations
 from ..models import Bill
 from ..models import Ledger
 from ..models import Statement
@@ -67,7 +70,9 @@ class StatementUnSubmittedAdminTestCase(AdminTestCase):
         )
 
         self.statement = StatementUnSubmitted.objects.create(
-            short_description="Test Statement", explanation="Test explanation", night_cost=25
+            short_description="Test Statement",
+            explanation="Test explanation",
+            inputs={"night_cost": "25"},
         )
 
         # Create excursion for testing
@@ -83,7 +88,7 @@ class StatementUnSubmittedAdminTestCase(AdminTestCase):
         self.statement_with_excursion = StatementUnSubmitted.objects.create(
             short_description="With Excursion",
             explanation="Test explanation",
-            night_cost=25,
+            inputs={"night_cost": "25"},
             excursion=self.excursion,
         )
 
@@ -162,6 +167,64 @@ class StatementUnSubmittedAdminTestCase(AdminTestCase):
         ) % {"name": str(self.statement)}
         self.assertContains(response, text)
 
+    def test_response_add_save_and_submit(self):
+        """Test that _saveandsubmit on add redirects to the submit view"""
+        request = self.factory.post("/", data={"_saveandsubmit": ""})
+        request.user = self.superuser
+        response = self.admin.response_add(request, self.statement)
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        self.assertIn(
+            reverse("admin:finance_statement_submit", args=(self.statement.pk,)),
+            response["Location"],
+        )
+
+    def test_response_add_regular_save(self):
+        """Test that a regular add falls through to the default response_add"""
+        statement = Statement.objects.create(
+            short_description="Plain Statement", explanation="Test"
+        )
+        request = self.factory.post("/", data={"_save": ""})
+        request.user = self.superuser
+        middleware = SessionMiddleware(lambda req: None)
+        middleware.process_request(request)
+        request.session.save()
+        middleware = MessageMiddleware(lambda req: None)
+        middleware.process_request(request)
+        request._messages = FallbackStorage(request)
+        response = self.admin.response_add(request, statement)
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+
+    def test_change_view_nonexistent_object(self):
+        """Test change_view sets show_draft_notice=False for nonexistent objects"""
+        url = reverse("admin:finance_statement_change", args=(99999,))
+        c = self._login("superuser")
+        response = c.get(url, follow=True)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+
+    def test_response_change_save_and_submit(self):
+        """Test that _saveandsubmit redirects to the submit view"""
+        request = self.factory.post("/", data={"_saveandsubmit": ""})
+        request.user = self.superuser
+        response = self.admin.response_change(request, self.statement)
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        self.assertIn(
+            reverse("admin:finance_statement_submit", args=(self.statement.pk,)),
+            response["Location"],
+        )
+
+    def test_response_change_regular_save(self):
+        """Test that a regular save falls through to the default response_change"""
+        request = self.factory.post("/", data={"_save": ""})
+        request.user = self.superuser
+        middleware = SessionMiddleware(lambda req: None)
+        middleware.process_request(request)
+        request.session.save()
+        middleware = MessageMiddleware(lambda req: None)
+        middleware.process_request(request)
+        request._messages = FallbackStorage(request)
+        response = self.admin.response_change(request, self.statement)
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+
 
 class StatementSubmittedAdminTestCase(AdminTestCase):
     """Test cases for StatementAdmin in the case of submitted statements"""
@@ -191,10 +254,12 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
             status=Statement.SUBMITTED,
             submitted_by=self.member,
             submitted_date=timezone.now(),
-            night_cost=25,
+            inputs={"night_cost": "25"},
         )
         self.statement_unsubmitted = StatementUnSubmitted.objects.create(
-            short_description="Submitted Statement", explanation="Test explanation", night_cost=25
+            short_description="Submitted Statement",
+            explanation="Test explanation",
+            inputs={"night_cost": "25"},
         )
         self.transaction = Transaction.objects.create(
             reference="verylonglong" * 14,
@@ -227,7 +292,7 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
             status=Statement.SUBMITTED,
             submitted_by=self.member,
             submitted_date=timezone.now(),
-            night_cost=25,
+            inputs={"night_cost": "25"},
         )
         self.statement_no_trans_error = Statement.objects.create(
             short_description="No Transactions Error",
@@ -235,7 +300,7 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
             status=Statement.SUBMITTED,
             submitted_by=self.member,
             submitted_date=timezone.now(),
-            night_cost=25,
+            inputs={"night_cost": "25"},
         )
 
         # Create bills for generate transactions tests
@@ -303,11 +368,22 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
     def test_overview_view(self):
+        # Freeze the payout, so the page renders the signatures the rules ask
+        # for: the fixture sets `status` directly and therefore never did.
+        freeze_obligations(self.statement)
         url = reverse("admin:finance_statement_overview", args=(self.statement.pk,))
         c = self._login("superuser")
         response = c.get(url)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("View submitted statement"))
+        # The signatures table's header was `<th><td>…</td></th>`, which every
+        # browser silently hoists out of the table head, so the row did not
+        # render as a row. Nothing asserted structure, so nothing noticed.
+        # (The same mistake is in five of this app's older templates; those
+        # are `main`'s and are left alone here.)
+        page = response.content.decode()
+        self.assertIn("<th>{}</th>".format(_("Step")), page)
+        self.assertIn("<th>{}</th>".format(_("May sign")), page)
 
     def test_overview_view_statement_not_found(self):
         """Test overview_view with statement that can't be found in StatementSubmitted queryset"""
@@ -417,7 +493,7 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
         self.statement.save()
 
         # Add allowance recipient who is not a youth leader for this excursion
-        self.statement_no_trans_success.allowance_to.add(self.other_member)
+        also(self.statement_no_trans_success, "allowance_to", self.other_member)
 
         # Generate required transactions
         self.statement_no_trans_success.generate_transactions()
@@ -442,6 +518,41 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
             )
         )
         self.assertTrue(any(expected_text in str(msg) for msg in messages))
+
+    def test_overview_view_confirm_a_statement_the_rules_cannot_settle(self):
+        """The sixth validity state, and the one branch that had no arm.
+
+        ``UNRESOLVED`` went into the enum and not into this dispatch, so it
+        fell into the ``else``: an internal-bug line in the log and a redirect
+        to the changelist **with no message at all**, which is fail-closed and
+        silent. A treasurer has to be told which answer the rules choked on,
+        and ``validity_display`` is the only thing here that can say it. Neuter
+        it — take the branch out again — and this goes red on an empty message
+        list.
+        """
+        # An answer that no longer fits the declaration that asked for it,
+        # read by a rule — which is the state this exists for. No bills and no
+        # transactions, because `UNRESOLVED` is asked *last*: a statement whose
+        # arithmetic also disagrees gets the more specific message, which is
+        # the right way round and leaves this one reachable only like this.
+        self.excursion.jugendleiter.add(self.member)
+        statement = Statement.objects.create(
+            short_description="Unauflösbar",
+            excursion=self.excursion,
+            status=Statement.SUBMITTED,
+            submitted_by=self.member,
+            submitted_date=timezone.now(),
+        )
+        answer(statement, night_cost={"war": "mal eine Zahl"}, subsidy_to=self.member.pk)
+        self.assertEqual(statement.validity, Statement.UNRESOLVED)
+
+        url = reverse("admin:finance_statement_overview", args=(statement.pk,))
+        c = self._login("superuser")
+        response = c.post(url, follow=True, data={"confirm": ""})
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        messages = list(get_messages(response.wsgi_request))
+        expected = str(statement.validity_display)
+        self.assertTrue(any(expected in str(message) for message in messages), messages)
 
     def test_overview_view_reject(self):
         """Test overview_view reject statement"""
@@ -541,7 +652,7 @@ class StatementConfirmedAdminTestCase(AdminTestCase):
             status=Statement.CONFIRMED,
             confirmed_by=self.member,
             confirmed_date=timezone.now(),
-            night_cost=25,
+            inputs={"night_cost": "25"},
         )
 
         # StatementConfirmed is a proxy model, so we can get it from the base statement
@@ -552,7 +663,7 @@ class StatementConfirmedAdminTestCase(AdminTestCase):
             short_description="Unconfirmed Statement",
             explanation="Test explanation",
             status=Statement.SUBMITTED,
-            night_cost=25,
+            inputs={"night_cost": "25"},
         )
 
         # Create excursion for testing
@@ -572,7 +683,7 @@ class StatementConfirmedAdminTestCase(AdminTestCase):
             confirmed_by=self.member,
             confirmed_date=timezone.now(),
             excursion=self.excursion,
-            night_cost=25,
+            inputs={"night_cost": "25"},
         )
         self.statement_with_excursion = StatementConfirmed.objects.get(
             pk=confirmed_with_excursion_base.pk
@@ -611,7 +722,7 @@ class StatementConfirmedAdminTestCase(AdminTestCase):
         self.assertFalse(self.unconfirmed_statement.confirmed)
 
         # Call unconfirm_view - this should go through error path
-        response = self.admin.unconfirm_view(request, self.unconfirmed_statement.pk)
+        response = self.admin.unconfirm_view(request, self.unconfirmed_statement)
 
         # Should redirect due to not confirmed error
         self.assertEqual(response.status_code, 302)
@@ -629,7 +740,7 @@ class StatementConfirmedAdminTestCase(AdminTestCase):
         self.assertIsNotNone(self.statement.confirmed_date)
 
         # Call unconfirm_view - this should execute the unconfirm action
-        response = self.admin.unconfirm_view(request, self.statement.pk)
+        response = self.admin.unconfirm_view(request, self.statement)
 
         # Should redirect after successful unconfirm
         self.assertEqual(response.status_code, 302)
@@ -650,7 +761,7 @@ class StatementConfirmedAdminTestCase(AdminTestCase):
         self.assertTrue(self.statement.confirmed)
 
         # Call unconfirm_view
-        response = self.admin.unconfirm_view(request, self.statement.pk)
+        response = self.admin.unconfirm_view(request, self.statement)
 
         # Should render template (status 200)
         self.assertEqual(response.status_code, 200)
