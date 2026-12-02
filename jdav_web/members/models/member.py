@@ -1,6 +1,7 @@
 import re
 import uuid
 from datetime import datetime
+from datetime import timedelta
 
 import rules
 from contrib.models import CommonModel
@@ -15,6 +16,7 @@ from django.db.models import When
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from mailer.mailutils import flow_link
 from mailer.mailutils import get_echo_link
 from mailer.mailutils import get_invite_as_user_key
 from mailer.mailutils import prepend_base_url
@@ -135,6 +137,31 @@ class Member(Person):
         User, blank=True, null=True, on_delete=models.SET_NULL, verbose_name=_("Login data")
     )
     invite_as_user_key = models.CharField(max_length=32, default="")
+    # A login key sets the password of the account linked when it was issued
+    # (or creates one, if there was none) until it expires; see ``for_login_key``.
+    # Deleting that account keeps its id here, so a reset key does not turn
+    # into an invitation.
+    invite_as_user_key_expire = models.DateTimeField(null=True, blank=True, editable=False)
+    invite_as_user_key_user = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        editable=False,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        related_name="+",
+    )
+    # Who sent the key. Their rights are checked again when it is used, as the
+    # member may have gained rights since; see ``logindata.rights``.
+    invite_as_user_key_issuer = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        editable=False,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        related_name="+",
+    )
     waitinglist_application_date = models.DateTimeField(
         verbose_name=_("waitinglist application date"),
         null=True,
@@ -146,6 +173,9 @@ class Member(Person):
 
     objects = MemberManager()
     all_objects = models.Manager()
+
+    INVITE_KEY_VALIDITY = timedelta(days=7)
+    RESET_KEY_VALIDITY = timedelta(days=1)
 
     class Meta(CommonModel.Meta):
         verbose_name = _("member")
@@ -294,13 +324,15 @@ class Member(Person):
     get_group.short_description = _("Group")
 
     def get_skills(self):
-        # get skills by summing up all the activities taken part in
+        # get skills by summing up all the activities taken part in, fetching
+        # every (activity, difficulty) pair of past excursions in one query
+        points = {}
+        past = Freizeit.objects.filter(membersonlist__member=self, date__lt=timezone.now())
+        for kind_id, difficulty in past.values_list("activity", "difficulty"):
+            points[kind_id] = points.get(kind_id, 0) + difficulty * 3
         skills = {}
         for kind in ActivityCategory.objects.all():
-            lists = Freizeit.objects.filter(activity=kind, membersonlist__member=self)
-            skills[kind.name] = sum(
-                [lst.difficulty * 3 for lst in lists if lst.date < timezone.now()]
-            )
+            skills[kind.name] = points.get(kind.pk, 0)
         return skills
 
     def get_activities(self):
@@ -365,10 +397,10 @@ class Member(Person):
             self.notify_jugendleiters_about_confirmed_mail()
 
     def get_upload_registration_form_link(self):
-        return prepend_base_url(
-            reverse("members:upload_registration_form")
-            + "?key="
-            + self.upload_registration_form_key
+        # reverse() keeps the language prefix this view carries inside
+        # i18n_patterns; without it the legacy link 302s to the prefixed URL.
+        return flow_link(
+            reverse("members:upload_registration_form"), self.upload_registration_form_key
         )
 
     def send_upload_registration_form_link(self):
@@ -431,7 +463,11 @@ class Member(Person):
         elif name == "LJPProposal":
             return queryset
         elif name == "MemberTraining":
-            return queryset
+            # A training's rules_permissions are evaluated against the owning
+            # member (it is an admin inline), so a user may only see the
+            # trainings of members they may list. Without this the list leaked
+            # rows whose detail route correctly answers 403.
+            return self.filter_related_by_member_permissions(queryset, "member")
         elif name == "NewMemberOnList":
             return queryset
         elif name == "Statement":
@@ -457,71 +493,61 @@ class Member(Person):
         else:
             raise ValueError(name)
 
+    def member_acl_q(self, action):
+        """A ``Q`` on ``Member`` matching the members ``self`` may ``action``.
+
+        ``action`` is ``"list"`` or ``"view"``. The same members
+        :meth:`may_list` / :meth:`may_view` accept: ``self``, the members and
+        the members of groups named in ``self.permissions``, and those named in
+        the permissions of a group ``self`` belongs to. Each source is a
+        subquery, so filtering costs one query whatever the number of groups.
+        """
+        able = "{}able_by".format(action)
+        by_group = "group_members_{}able_by".format(action)
+        sources = [
+            # self.permissions.<action>_members
+            {"{}__member".format(able): self},
+            # members of self.permissions.<action>_groups
+            {"group__{}__member".format(able): self},
+            # <own group>.permissions.<action>_members
+            {"{}__group__member".format(by_group): self},
+            # members of <own group>.permissions.<action>_groups
+            {"group__{}__group__member".format(by_group): self},
+        ]
+        q = Q(pk=self.pk)
+        for lookup in sources:
+            q |= Q(pk__in=Member.objects.filter(**lookup).values("pk"))
+        return q
+
     def filter_members_by_permissions(self, queryset, annotate=False):
-        # mems = Member.objects.all().prefetch_related('group')
-
-        # list_pks = [ m.pk for m in mems if self.may_list(m) ]
-        # view_pks = [ m.pk for m in mems if self.may_view(m) ]
-
-        ## every member may list themself
-        pks = [self.pk]
-        view_pks = [self.pk]
-
-        if hasattr(self, "permissions"):
-            pks += [m.pk for m in self.permissions.list_members.all()]
-            view_pks += [m.pk for m in self.permissions.view_members.all()]
-
-            for group in self.permissions.list_groups.all():
-                pks += [m.pk for m in group.member_set.all()]
-
-            for group in self.permissions.view_groups.all():
-                view_pks += [m.pk for m in group.member_set.all()]
-
-        for group in self.group.all():
-            if hasattr(group, "permissions"):
-                pks += [m.pk for m in group.permissions.list_members.all()]
-                view_pks += [m.pk for m in group.permissions.view_members.all()]
-
-                for gr in group.permissions.list_groups.all():
-                    pks += [m.pk for m in gr.member_set.all()]
-
-                for gr in group.permissions.view_groups.all():
-                    view_pks += [m.pk for m in gr.member_set.all()]
-
-        filtered = queryset.filter(pk__in=pks)
+        filtered = queryset.filter(self.member_acl_q("list"))
         if not annotate:
             return filtered
 
         return filtered.annotate(
             _viewable=Case(
-                When(pk__in=view_pks, then=Value(True)),
+                When(self.member_acl_q("view"), then=Value(True)),
                 default=Value(False),
                 output_field=models.BooleanField(),
             )
         )
 
+    def filter_related_by_member_permissions(self, queryset, member_field):
+        """Restrict ``queryset`` to rows whose ``member_field`` the user may list.
+
+        For models that hang off a ``Member`` and borrow its object permissions
+        (``MemberTraining``, and anything else added later with the same shape).
+        """
+        listable = self.filter_members_by_permissions(Member.objects.all())
+        return queryset.filter(**{"{}__in".format(member_field): listable})
+
     def annotate_view_permission(self, queryset, model):
         name = model._meta.object_name
         if name != "Member":
             return queryset
-        view_pks = [self.pk]
-
-        if hasattr(self, "permissions"):
-            view_pks += [m.pk for m in self.permissions.view_members.all()]
-
-            for group in self.permissions.view_groups.all():
-                view_pks += [m.pk for m in group.member_set.all()]
-
-        for group in self.group.all():
-            if hasattr(group, "permissions"):
-                view_pks += [m.pk for m in group.permissions.view_members.all()]
-
-                for gr in group.permissions.view_groups.all():
-                    view_pks += [m.pk for m in gr.member_set.all()]
-
         return queryset.annotate(
             _viewable=Case(
-                When(pk__in=view_pks, then=Value(True)),
+                When(self.member_acl_q("view"), then=Value(True)),
                 default=Value(False),
                 output_field=models.BooleanField(),
             )
@@ -533,7 +559,10 @@ class Member(Person):
 
     def filter_statements_by_permissions(self, queryset, annotate=False):
         # ignores annotate
-        return queryset.filter(Q(created_by=self) | Q(excursion__jugendleiter=self))
+        # Through a subquery: joining the youth leaders lists a statement once
+        # per youth leader of its excursion.
+        mine = queryset.filter(Q(created_by=self) | Q(excursion__jugendleiter=self))
+        return queryset.filter(pk__in=mine.values("pk"))
 
     def filter_excursions_by_permissions(self, queryset, annotate=False):
         # ignores annotate
@@ -545,8 +574,8 @@ class Member(Person):
     def filter_waiters_by_permissions(self, queryset, annotate=False):
         # ignores annotate
         # return waiters that have a pending, expired or rejected group invitation for a group
-        # led by the member
-        return queryset.filter(invitationtogroup__group__leiters=self)
+        # led by the member; once each, however many such invitations they have
+        return queryset.filter(invitationtogroup__group__leiters=self).distinct()
 
     def may_list(self, other):
         if self.pk == other.pk:
@@ -647,22 +676,91 @@ class Member(Person):
             or "*" in settings.ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER
         )
 
-    def invite_as_user(self):
-        """Invites the member to join Kompass as a user."""
+    def _issue_login_key(self, validity, issuer):
+        self.invite_as_user_key = uuid.uuid4().hex
+        self.invite_as_user_key_expire = timezone.now() + validity
+        self.invite_as_user_key_user = self.user
+        self.invite_as_user_key_issuer = issuer
+        self.save()
+
+    def clear_login_key(self):
+        self.invite_as_user_key = ""
+        self.invite_as_user_key_expire = None
+        self.invite_as_user_key_user = None
+        self.invite_as_user_key_issuer = None
+
+    @classmethod
+    def for_login_key(cls, key):
+        """The member an invite or reset key is for, or ``None`` if it is not valid.
+
+        A key is valid until it expires, and only for the account linked when it
+        was issued: an invitation must not turn into a reset for an account that
+        is linked later.
+        """
+        if not key:
+            return None
+        try:
+            member = cls.objects.get(invite_as_user_key=key)
+        except (cls.DoesNotExist, cls.MultipleObjectsReturned):
+            return None
+        expire = member.invite_as_user_key_expire
+        if expire is None or expire < timezone.now():
+            return None
+        if member.invite_as_user_key_user_id != member.user_id:
+            return None
+        return member
+
+    def save(self, *args, **kwargs):
+        # A key mailed to the old address, or issued for the old account, must
+        # not outlive a change of either.
+        if self.pk and self.invite_as_user_key:
+            stored = type(self).all_objects.filter(pk=self.pk).values("user_id", "email").first()
+            if stored and (stored["user_id"], stored["email"]) != (self.user_id, self.email):
+                self.clear_login_key()
+                update_fields = kwargs.get("update_fields")
+                if update_fields is not None:
+                    kwargs["update_fields"] = set(update_fields) | {
+                        "invite_as_user_key",
+                        "invite_as_user_key_expire",
+                        "invite_as_user_key_user",
+                        "invite_as_user_key_issuer",
+                    }
+        super().save(*args, **kwargs)
+
+    def _send_login_link(self, subject, text):
+        """Mail the login link to the primary, internal address only.
+
+        Whoever holds the link can set the password of the linked account, so
+        it never goes to ``alternative_email``: that address is not checked to
+        be internal, and anyone who may edit the member could set it.
+        """
+        send_mail(
+            subject,
+            text.format(name=self.prename, link=get_invite_as_user_key(self.invite_as_user_key)),
+            settings.DEFAULT_SENDING_MAIL,
+            [self.email],
+        )
+
+    def invite_as_user(self, issuer):
+        """Invites the member to join Kompass as a user, on behalf of ``issuer``."""
         if not self.has_internal_email():
             # dont invite if the email address is not an internal one
             return False
         if self.user:
             # don't reinvite if there is already userdata attached
             return False
-        self.invite_as_user_key = uuid.uuid4().hex
-        self.save()
-        self.send_mail(
-            _("Set login data for Kompass"),
-            settings.INVITE_AS_USER_TEXT.format(
-                name=self.prename, link=get_invite_as_user_key(self.invite_as_user_key)
-            ),
-        )
+        self._issue_login_key(self.INVITE_KEY_VALIDITY, issuer)
+        self._send_login_link(_("Set login data for Kompass"), settings.INVITE_AS_USER_TEXT)
+        return True
+
+    def request_password_reset(self, issuer):
+        """Sends a password reset email to the member, on behalf of ``issuer``."""
+        if not self.user:
+            return False
+        if not self.has_internal_email():
+            return False
+        self._issue_login_key(self.RESET_KEY_VALIDITY, issuer)
+        self._send_login_link(_("Reset your Kompass password"), settings.PASSWORD_RESET_TEXT)
         return True
 
     def led_groups(self):
