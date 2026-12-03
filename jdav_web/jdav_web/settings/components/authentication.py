@@ -1,4 +1,5 @@
 # ruff: noqa F821
+import re
 
 # Authentication
 
@@ -19,6 +20,12 @@ OIDC_OP_JWKS_ENDPOINT = get_var("oidc", "op_jwks_endpoint", default="")
 OIDC_RP_SIGN_ALGO = get_var("oidc", "rp_sign_algo", default="RS256")
 OIDC_RP_SCOPES = get_var("oidc", "rp_scopes", default="openid email profile")
 
+# The REST API authenticates by bearer token, but the frontend's same-origin
+# requests carry the session cookie too. Left to `SessionRefresh`, a GET from a
+# browser whose OIDC id token went stale would be answered with a redirect to
+# the provider for a silent re-login, which a fetch cannot follow.
+OIDC_EXEMPT_URLS = [re.compile(r"^/api/")]
+
 OIDC_CLAIM_USERNAME = get_var("oidc", "claim_username", default="username")
 OIDC_GROUP_STAFF = get_var("oidc", "group_staff", default="staff")
 OIDC_GROUP_SUPERUSER = get_var("oidc", "group_superuser", default="superuser")
@@ -26,8 +33,14 @@ OIDC_GROUP_SUPERUSER = get_var("oidc", "group_superuser", default="superuser")
 LOGIN_REDIRECT_URL = "/kompass"
 LOGOUT_REDIRECT_URL = "/"
 
-# default login URL, is not used if OIDC is not enabled
-LOGIN_URL = "/oidc/authenticate/"
+# Where anything `@login_required` sends an anonymous visitor — including the
+# OAuth2 authorization endpoint the frontend starts its login at. With OIDC the
+# provider handles it; without, Django's own form at `/accounts/login/` does.
+# Not the admin's login page: that one lives under `/kompass`, which the
+# frontend's own router owns on its domain.
+LOGIN_URL = (
+    "/oidc/authenticate/" if get_var("oidc", "enabled", default=False) else "/accounts/login/"
+)
 
 # Password validation
 # https://docs.djangoproject.com/en/1.10/ref/settings/#auth-password-validators

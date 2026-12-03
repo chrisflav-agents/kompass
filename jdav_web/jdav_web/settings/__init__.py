@@ -18,15 +18,50 @@ from split_settings.tools import include
 CONFIG_DIR_PATH = os.environ.get("KOMPASS_CONFIG_DIR_PATH", "")
 SETTINGS_FILE = os.environ.get("KOMPASS_SETTINGS_FILE", "settings.toml")
 TEXTS_FILE = os.environ.get("KOMPASS_TEXTS_FILE", "texts.toml")
+# Optional: a second TOML file laid over the settings, so that passwords and keys
+# can live outside the config directory, e.g. in a docker secret.
+SECRETS_FILE = os.environ.get("KOMPASS_SECRETS_FILE", "")
 
-with open(os.path.join(CONFIG_DIR_PATH, SETTINGS_FILE), "rb") as f:
-    config = tomli.load(f)
 
-if os.path.exists(os.path.join(CONFIG_DIR_PATH, TEXTS_FILE)):
-    with open(os.path.join(CONFIG_DIR_PATH, TEXTS_FILE), "rb") as f:
-        texts = tomli.load(f)
-else:
-    texts = {}  # pragma: no cover
+def _load_toml(path):
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return tomli.load(f)
+    return {}
+
+
+def _merge(base, override):
+    """
+    Merge `override` into a copy of `base`: tables are merged key by key,
+    every other value in `override` replaces the one in `base`.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _load_secrets(path):
+    """
+    Load the secrets file. Unlike the settings, a secrets file that was asked
+    for but is missing is an error: running on the defaults instead would mean
+    running with the default secret key.
+    """
+    if not path:
+        return {}
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"KOMPASS_SECRETS_FILE is set, but {path} does not exist")
+    return _load_toml(path)
+
+
+config = _merge(
+    _load_toml(os.path.join(CONFIG_DIR_PATH, SETTINGS_FILE)),
+    _load_secrets(SECRETS_FILE and os.path.join(CONFIG_DIR_PATH, SECRETS_FILE)),
+)
+texts = _load_toml(os.path.join(CONFIG_DIR_PATH, TEXTS_FILE))
 
 
 def get_var(*keys, default="", dictionary=config):
@@ -50,10 +85,29 @@ def get_text(*keys, default=""):
     return get_var(*keys, default=default, dictionary=texts)
 
 
+def _project_version(path):
+    """
+    The `version` of the `pyproject.toml` at `path`, or `""` if there is none.
+    """
+    return get_var("project", "version", dictionary=_load_toml(path))
+
+
+def as_bool(value):
+    """
+    Read a config value as a boolean. A TOML boolean is taken as it is, while a
+    string such as `"false"` (which `bool()` would call true) only counts as
+    true when it spells it: `"true"`, `"yes"`, `"on"` or `"1"`.
+    """
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "on", "1")
+    return bool(value)
+
+
 base_settings = [
     "local.py",
     "components/authentication.py",
     "components/base.py",
+    "components/api.py",
     "components/database.py",
     "components/cache.py",
     "components/jet.py",
@@ -62,6 +116,8 @@ base_settings = [
     "components/locale.py",
     "components/logging.py",
     "components/oauth.py",
+    "components/two_factor.py",
+    "components/version.py",
 ]
 
 include(*base_settings)

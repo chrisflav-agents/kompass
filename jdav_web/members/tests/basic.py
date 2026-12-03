@@ -15,11 +15,17 @@ from django.conf import settings
 from django.contrib import admin
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.models import User
-from django.core.exceptions import ValidationError
+from django.contrib.messages import get_messages
+from django.contrib.messages.middleware import MessageMiddleware
+from django.contrib.messages.storage.fallback import FallbackStorage
+from django.contrib.sessions.middleware import SessionMiddleware
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponse
 from django.http import HttpResponseRedirect
+from django.template.loader import get_template
 from django.test import Client
+from django.test import override_settings
 from django.test import RequestFactory
 from django.test import TestCase
 from django.urls import reverse
@@ -27,6 +33,8 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from finance.models import Bill
 from finance.models import Statement
+from finance.testing import also
+from finance.testing import answer
 from mailer.models import EmailAddress
 from mailer.models import Message
 from members.admin import AgeFilter
@@ -39,10 +47,13 @@ from members.admin import KlettertreffAdmin
 from members.admin import MemberAdmin
 from members.admin import MemberAdminForm
 from members.admin import MemberNoteListAdmin
+from members.admin import MemberOnListInlineForm
 from members.admin import MemberTrainingAdmin
 from members.admin import MemberUnconfirmedAdmin
 from members.admin import MemberWaitingListAdmin
-from members.admin import StatementOnListForm
+from members.admin import ParticipantFilter
+from members.admin import statement_answer_form
+from members.admin import StatementOnListInline
 from members.excel import generate_ljp_vbk
 from members.models import ActivityCategory
 from members.models import AUSBILDUNGS_TOUR
@@ -55,6 +66,7 @@ from members.models import Freizeit
 from members.models import FUEHRUNGS_TOUR
 from members.models import GEMEINSCHAFTS_TOUR
 from members.models import Group
+from members.models import Intervention
 from members.models import InvitationToGroup
 from members.models import Klettertreff
 from members.models import KlettertreffAttendee
@@ -84,11 +96,13 @@ from members.pdf import render_tex
 from members.pdf import scale_pdf_page_to_a4
 from members.pdf import scale_pdf_to_a4
 from members.pdf import serve_pdf
+from members.pdf import TexRenderError
 from members.tests.utils import add_memberonlist_by_age
 from members.tests.utils import add_memberonlist_by_local
 from members.tests.utils import BasicMemberTestCase
 from members.tests.utils import cleanup_excursion
 from members.tests.utils import create_custom_user
+from members.tests.utils import ECHO_DATA
 from members.tests.utils import INTERNAL_EMAIL
 from members.tests.utils import REGISTRATION_DATA
 from members.tests.utils import WAITER_DATA
@@ -98,6 +112,7 @@ from PIL import Image
 from pypdf import PageObject
 from pypdf import PdfReader
 from pypdf import PdfWriter
+from utils import mondays_until_nth
 
 EMERGENCY_CONTACT_DATA = {
     "emergencycontact_set-TOTAL_FORMS": "1",
@@ -249,16 +264,16 @@ class MemberTestCase(BasicMemberTestCase):
             subject="Good message", content="This is a test message", created_by=self.fritz
         )
         Message.objects.create(subject="Bad message", content="This is a test message")
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             self.fritz.filter_messages_by_permissions(Message.objects.all()), [good], ordered=False
         )
 
     def test_filter_statements_by_permissions(self):
-        st1 = Statement.objects.create(night_cost=42, subsidy_to=None, created_by=self.fritz)
-        st2 = Statement.objects.create(night_cost=42, subsidy_to=None, excursion=self.ex)
-        Statement.objects.create(night_cost=42, subsidy_to=None)
+        st1 = Statement.objects.create(created_by=self.fritz, inputs={"night_cost": "42"})
+        st2 = Statement.objects.create(excursion=self.ex, inputs={"night_cost": "42"})
+        Statement.objects.create(inputs={"night_cost": "42"})
         qs = Statement.objects.all()
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             self.fritz.filter_statements_by_permissions(qs), [st1, st2], ordered=False
         )
 
@@ -267,14 +282,14 @@ class MemberTestCase(BasicMemberTestCase):
         MemberWaitingList.objects.create(**WAITER_DATA)
         InvitationToGroup.objects.create(group=self.alp, waiter=waiter)
         qs = MemberWaitingList.objects.all()
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             self.lise.filter_waiters_by_permissions(qs), [waiter], ordered=False
         )
 
     def test_annotate_view_permissions(self):
         qs = Member.objects.all()
         # if the model is not Member, the queryset should not change
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             self.fritz.annotate_view_permission(qs, MemberWaitingList), qs, ordered=False
         )
 
@@ -394,16 +409,24 @@ class MemberTestCase(BasicMemberTestCase):
         # sucess
         self.assertTrue(self.lara.has_internal_email())
         self.lara.user = None
-        self.assertTrue(self.lara.invite_as_user())
+        u = User.objects.create_user(username="user", password="secret", is_staff=True)
+        self.assertTrue(self.lara.invite_as_user(u))
+        self.assertEqual(self.lara.invite_as_user_key_issuer, u)
 
         # failure: already has user data
-        u = User.objects.create_user(username="user", password="secret", is_staff=True)
         self.lara.user = u
-        self.assertFalse(self.lara.invite_as_user())
+        self.assertFalse(self.lara.invite_as_user(u))
 
         # failure: no internal email
         self.peter.email = "foobar"
-        self.assertFalse(self.peter.invite_as_user())
+        self.assertFalse(self.peter.invite_as_user(u))
+
+    def test_request_password_reset(self):
+        u = User.objects.create_user(username="user", password="secret", is_staff=True)
+        self.peter.user = u
+        # failure: no internal email
+        self.peter.email = "foobar"
+        self.assertFalse(self.peter.request_password_reset(u))
 
     def test_birth_date_str(self):
         self.fritz.birth_date = None
@@ -445,7 +468,7 @@ class MemberTestCase(BasicMemberTestCase):
         )
         queryset = Message.objects.all()
         filtered = self.fritz.filter_queryset_by_permissions(queryset=queryset, model=Message)
-        self.assertQuerysetEqual(filtered, [message], ordered=False)
+        self.assertQuerySetEqual(filtered, [message], ordered=False)
 
 
 class PDFTestCase(TestCase):
@@ -515,6 +538,69 @@ class PDFTestCase(TestCase):
         context = dict(memberlist=self.ex, settings=settings)
         self._test_render_tex("members/crisis_intervention_list.tex", context)
 
+    def test_group_checklist_rows_hold_together(self):
+        """No line inside the checklist's table may render blank.
+
+        TeX reads a blank or whitespace-only line as a paragraph break; between
+        a row's ``\\`` and the next ``\\midrule``, current LaTeX then gets the
+        row heights wrong. With the name cell's old negative space, every name
+        slid into the row below, struck through by its rule. Both had to go;
+        this guards the blank lines, which the template tags left behind. The
+        layout itself (a long name wraps and makes its row taller) shows only
+        in the PDF.
+        """
+        group = Group.objects.create(name="Klettergruppe", show_website=True, weekday=2)
+        # A name long enough to wrap, with a barcode; a member without a ticket.
+        people = [("Maximilian-Alexander", "Schneider-Hohenberg", "123 45"), ("Kim", "Test", "")]
+        for prename, lastname, ticket_no in people:
+            member = Member.objects.create(
+                prename=prename,
+                lastname=lastname,
+                birth_date=timezone.now().date(),
+                email=settings.TEST_MAIL,
+                gender=FEMALE,
+                ticket_no=ticket_no,
+            )
+            member.group.add(group)
+        group.leiters.add(member)
+        context = dict(
+            groups=Group.objects.filter(pk=group.pk),
+            settings=settings,
+            week_range=range(3),
+            member_range=range(4),
+            dates=mondays_until_nth(3),
+            weekdays=[entry[1] for entry in WEEKDAYS],
+            header_text="",
+        )
+        source = get_template("members/group_checklist.tex").render(context)
+        table = source[source.index("\\begin{tabularx}") : source.index("\\end{tabularx}")]
+        self.assertEqual([line for line in table.splitlines() if not line.strip()], [])
+        self.assertIn("\\barcode", table)
+        self.assertIn("\\textbf{JL}", table)
+        self._assert_file_exists(
+            render_tex("Checkliste", "members/group_checklist.tex", context, save_only=True)
+        )
+
+    def test_render_tex_without_pages(self):
+        """A run that typesets nothing must not pass for a rendered PDF.
+
+        The group checklist puts every group on a page of its own, so without
+        groups pdflatex reaches the end of an empty document: it reports "No
+        pages of output", exits 0 and leaves a zero-byte .pdf behind. Serving
+        that file hands the browser a PDF it cannot open.
+        """
+        context = dict(
+            groups=[],
+            settings=settings,
+            week_range=range(1),
+            member_range=range(1),
+            dates=mondays_until_nth(1),
+            weekdays=[entry[1] for entry in WEEKDAYS],
+            header_text="",
+        )
+        with self.assertRaises(TexRenderError):
+            render_tex("Leere Checkliste", "members/group_checklist.tex", context, save_only=True)
+
     def test_sjr_application(self):
         context = self.ex.sjr_application_fields()
         self._test_fill_pdf("members/sjr_template.pdf", context)
@@ -529,6 +615,33 @@ class PDFTestCase(TestCase):
         fp = render_docx("Test DOCX", "members/seminar_report.tex", context, save_only=True)
         self.assertIsInstance(fp, str)
         self.assertTrue(fp.endswith(".docx"))
+
+    def test_render_leaves_process_cwd_alone(self):
+        """Rendering must not change the process's working directory.
+
+        uwsgi runs several request threads per process and the working directory
+        is shared by all of them, so the renderers run pdflatex and pandoc in the
+        media directory without changing into it, from wherever the process is.
+        """
+        context = dict(memberlist=self.ex, settings=settings, mode="basic")
+        oldwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as elsewhere:
+            os.chdir(elsewhere)
+            try:
+                fp = render_tex("Foo Bar", "members/seminar_report.tex", context, save_only=True)
+                self.assertEqual(os.getcwd(), elsewhere)
+                self._assert_file_exists(fp)
+                # only this run's own auxiliary files are cleaned up
+                stem = fp.removesuffix(".pdf")
+                self.assertFalse(os.path.exists(media_path(stem + ".log")))
+                self.assertFalse(os.path.exists(media_path(stem + ".aux")))
+
+                fp = render_docx("Foo Bar", "members/seminar_report.tex", context, save_only=True)
+                self.assertEqual(os.getcwd(), elsewhere)
+                self._assert_file_exists(fp)
+                self.assertEqual(os.listdir(elsewhere), [])
+            finally:
+                os.chdir(oldwd)
 
     def test_pdf_add_attachments_with_image(self):
         """Test pdf_add_attachments with non-PDF image files"""
@@ -665,6 +778,17 @@ class AdminTestCase(TestCase):
         # make sure we logged in
         assert res
         return c
+
+    def _add_session_to_request(self, request):
+        """Add session to request"""
+        middleware = SessionMiddleware(lambda req: None)
+        middleware.process_request(request)
+        request.session.save()
+
+        middleware = MessageMiddleware(lambda req: None)
+        middleware.process_request(request)
+        request._messages = FallbackStorage(request)
+        return request
 
 
 class PermissionTestCase(AdminTestCase):
@@ -820,13 +944,14 @@ class MemberAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, 200, "Response code is not 200.")
         self.assertEqual(final, final_target, "Did redirect to wrong url.")
 
+    @override_settings(ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER=["test-organization.org"])
     def test_invite_as_user_view(self):
         # insufficient permissions
         c = self._login("standard")
         url = reverse("admin:members_member_inviteasuser", args=(self.fritz.pk,))
         response = c.post(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertContains(response, _("Permission denied."))
+        self.assertContains(response, _("Insufficient permissions."))
 
         c = self._login("superuser")
 
@@ -846,7 +971,7 @@ class MemberAdminTestCase(AdminTestCase):
         )
 
         # update email to allowed email domain
-        self.fritz.email = INTERNAL_EMAIL
+        self.fritz.email = "foobar@test-organization.org"
         self.fritz.save()
         response = c.post(url)
         # expect: user is found and confirmation page is shown
@@ -861,19 +986,33 @@ class MemberAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
             response,
-            _("{name} already has a pending invitation as user.".format(name=str(self.fritz))),
+            _("{name} already has a pending invitation as user.").format(name=str(self.fritz)),
         )
 
+    @override_settings(ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER=["test-organization.org"])
+    def test_invite_as_user_view_reset_password(self):
+        url = reverse("admin:members_member_inviteasuser", args=(self.fritz.pk,))
+        c = self._login("superuser")
         # set user
         u = User.objects.create(username="fritzuser", password="secret")
         self.fritz.user = u
+        self.fritz.email = "foobar@test-organization.org"
         self.fritz.save()
 
-        # expect: user already has an account
         response = c.post(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertContains(response, _("Reset password"))
+
+        # expect: password reset link is sent
+        response = c.post(url, data={"apply": ""})
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+
+        # expect: user already has a pending invitation
+        response = c.post(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
-            response, _("%(name)s already has login data.") % {"name": str(self.fritz)}
+            response,
+            _("{name} already has a pending password reset link.").format(name=str(self.fritz)),
         )
 
     def test_invite_as_user_action_insufficient_permission(self):
@@ -889,6 +1028,7 @@ class MemberAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertNotContains(response, _("Invite"))
 
+    @override_settings(ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER=["test-organization.org"])
     def test_invite_as_user_action(self):
         url = reverse("admin:members_member_changelist")
 
@@ -934,6 +1074,15 @@ class MemberAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("Successfully invited selected members to join as users."))
 
+    def test_request_password_reset_no_user(self):
+        self.assertIsNone(self.peter.user)
+        request = self.factory.get("/")
+        request.user = User.objects.create_user(username="verwalter", password="secret")
+        self._add_session_to_request(request)
+        self.admin.request_password_reset(request, self.peter)
+        expected_text = str(_("Could not send password reset email."))
+        self.assertTrue(any(expected_text in str(msg) for msg in get_messages(request)))
+
     def test_send_mail_to(self):
         # this is not connected to an action currently
         qs = Member.objects.all()
@@ -954,6 +1103,14 @@ class MemberAdminTestCase(AdminTestCase):
             follow=True,
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
+
+        # expect: success for peter alone, although he does not get the newsletter
+        response = c.post(
+            url,
+            data={"action": "request_echo", "_selected_action": [self.peter.pk]},
+            follow=True,
+        )
+        self.assertContains(response, _("Successfully requested echo from selected members."))
 
     def test_request_echo_fail_on_missing_birthdate(self):
         self.peter.birth_date = None
@@ -982,6 +1139,9 @@ class MemberAdminTestCase(AdminTestCase):
         self.fritz.save()
         response = c.get(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertContains(
+            response, _("Successfully requested echo from %(name)s.") % {"name": self.fritz.name}
+        )
 
         url = reverse("admin:members_member_requestecho", args=(self.peter.pk,))
         self.peter.gets_newsletter = True
@@ -1272,6 +1432,140 @@ class MemberAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("members/member/", response.request["PATH_INFO"])
 
+    def test_create_object_from_crisis_intervention_list_redirect(self):
+        """Test creating a crisis intervention list redirects to the form view."""
+        url = reverse("admin:members_member_changelist")
+        c = self._login("superuser")
+        # Submit the action with 'create' and choice='CrisisInterventionList'
+        response = c.post(
+            url,
+            data={
+                "action": "create_object_from",
+                "_selected_action": [self.fritz.pk, self.peter.pk],
+                "create": "create",
+                "choice": "CrisisInterventionList",
+            },
+        )
+        # Should redirect to crisis intervention list form view
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        self.assertIn("create_crisis_intervention_list", response.url)
+        self.assertIn("members=", response.url)
+
+    def test_crisis_intervention_list_form_get(self):
+        """Test GET request to crisis intervention list form shows the form."""
+        c = self._login("superuser")
+        url = reverse("admin:members_member_create_crisis_intervention_list")
+        url += f"?members=[{self.fritz.pk},{self.peter.pk}]"
+        response = c.get(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertContains(response, _("Create Crisis Intervention List"))
+        self.assertContains(response, self.fritz.name)
+        self.assertContains(response, self.peter.name)
+        self.assertContains(response, _("Location"))
+
+    # The generator moved to members/pdf.py when the API started sharing it,
+    # so patching the admin's own name no longer intercepts anything.
+    @mock.patch("members.pdf.render_tex")
+    def test_crisis_intervention_list_form_with_youth_leaders_and_groups(self, mock_render_tex):
+        """Test crisis intervention list form with youth leaders and groups."""
+        # Mock render_tex to return a PDF response
+        mock_response = HttpResponse(content_type="application/pdf")
+        mock_render_tex.return_value = mock_response
+
+        # Get a group to test with
+        cool_kids = Group.objects.get(name="cool kids")
+
+        c = self._login("superuser")
+        url = reverse("admin:members_member_create_crisis_intervention_list")
+        url += f"?members=[{self.fritz.pk},{self.peter.pk}]"
+        response = c.post(
+            url,
+            data={
+                "activity": "Test Activity",
+                "place": "Test Location",
+                "start_date": "2024-01-01",
+                "end_date": "2024-01-02",
+                "description": "Test Activity",
+                "youth_leaders": [self.fritz.pk],
+                "groups": [cool_kids.pk],
+            },
+        )
+        # Should return PDF
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        # Verify render_tex was called
+        self.assertTrue(mock_render_tex.called)
+
+    def test_crisis_intervention_list_form_invalid_members(self):
+        """Test crisis intervention list form with invalid members param."""
+        c = self._login("superuser")
+        # no members
+        url = reverse("admin:members_member_create_crisis_intervention_list")
+        response = c.get(url, follow=True)
+        # Should redirect to member changelist
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("members/member/", response.request["PATH_INFO"])
+
+        # invalid members
+        url = reverse("admin:members_member_create_crisis_intervention_list") + "?members=42"
+        response = c.get(url, follow=True)
+        # Should redirect to member changelist
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("members/member/", response.request["PATH_INFO"])
+
+        # non-existent members
+        url = reverse("admin:members_member_create_crisis_intervention_list") + "?members=[-42]"
+        response = c.get(url, follow=True)
+        # Should redirect to member changelist
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("members/member/", response.request["PATH_INFO"])
+
+    def test_changelist_with_valid_group_filter(self):
+        c = self._login("superuser")
+        cool_kids = Group.objects.get(name="cool kids")
+        url = reverse("admin:members_member_changelist") + f"?group__id__exact={cool_kids.pk}"
+        response = c.get(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(response.context["current_group"], cool_kids)
+        # name_text_or_link should include preserved filters in links
+        for result in response.context["results"]:
+            if "href" in result[1]:
+                self.assertIn("_changelist_filters", result[1])
+
+    def test_changelist_with_invalid_group_filter(self):
+        c = self._login("superuser")
+        url = reverse("admin:members_member_changelist") + "?group__id__exact=999999"
+        response = c.get(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertNotIn("current_group", response.context)
+
+    def test_change_view_with_valid_changelist_filters(self):
+        from urllib.parse import quote
+
+        c = self._login("superuser")
+        cool_kids = Group.objects.get(name="cool kids")
+        filters = quote(f"group__id__exact={cool_kids.pk}")
+        url = (
+            reverse("admin:members_member_change", args=(self.fritz.pk,))
+            + f"?_changelist_filters={filters}"
+        )
+        response = c.get(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(response.context["current_group"], cool_kids)
+
+    def test_change_view_with_invalid_changelist_filters(self):
+        from urllib.parse import quote
+
+        c = self._login("superuser")
+        filters = quote("group__id__exact=999999")
+        url = (
+            reverse("admin:members_member_change", args=(self.fritz.pk,))
+            + f"?_changelist_filters={filters}"
+        )
+        response = c.get(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertNotIn("current_group", response.context)
+
 
 class FreizeitTestCase(BasicMemberTestCase):
     def setUp(self):
@@ -1295,7 +1589,7 @@ class FreizeitTestCase(BasicMemberTestCase):
             date=timezone.localtime(),
         )
         self.ex2.jugendleiter.add(self.fritz)
-        self.st = Statement.objects.create(excursion=self.ex2, night_cost=42, subsidy_to=None)
+        self.st = Statement.objects.create(excursion=self.ex2, inputs={"night_cost": "42"})
         self.ex2.save()
         # this excursion is used in the other tests
         self.ex3 = Freizeit.objects.create(
@@ -1405,8 +1699,39 @@ class FreizeitTestCase(BasicMemberTestCase):
 
     def test_send_crisis_intervention_list(self):
         self.ex2.crisis_intervention_list_sent = False
+        self.ex2.add_members(Member.objects.filter(pk=self.lara.pk))
+        mail.outbox = []
+
         self.ex2.send_crisis_intervention_list()
+
         self.assertTrue(self.ex2.crisis_intervention_list_sent)
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.to, [settings.SEKTION_CRISIS_INTERVENTION_MAIL])
+        self.assertIn(self.fritz.email, message.cc)
+        self.assertEqual(len(message.attachments), 1)
+        filename, content, _mimetype = message.attachments[0]
+        self.assertTrue(filename.startswith(self.ex2.code))
+        # the attached list has to contain the excursion and its participants,
+        # an empty form is of no use in a crisis
+        text = PdfReader(BytesIO(content)).pages[0].extract_text()
+        self.assertIn(self.ex2.name, text)
+        self.assertIn(self.lara.name, text)
+
+    @override_settings(EMAIL_BACKEND="members.tests.utils.FailingEmailBackend")
+    def test_send_crisis_intervention_list_keeps_flag_on_failure(self):
+        """An undelivered list has to be retried, not silently marked as sent."""
+        self.ex2.date = timezone.now() + timezone.timedelta(hours=4)
+        self.ex2.crisis_intervention_list_sent = False
+        self.ex2.save()
+
+        with self.assertRaises(RuntimeError):
+            self.ex2.send_crisis_intervention_list()
+
+        self.assertFalse(self.ex2.crisis_intervention_list_sent)
+        self.ex2.refresh_from_db()
+        self.assertFalse(self.ex2.crisis_intervention_list_sent)
+        self.assertIn(self.ex2, Freizeit.to_send_crisis_intervention_list())
 
     def test_filter_queryset_by_permissions(self):
         qs = Freizeit.filter_queryset_by_permissions(self.fritz)
@@ -1424,13 +1749,33 @@ class FreizeitTestCase(BasicMemberTestCase):
         self.assertEqual(self.ex2.total_intervention_hours, 0)
         self.assertEqual(self.ex2.seminar_time_per_day, [])
 
+    def test_intervention_without_duration_counts_as_zero(self):
+        proposal = LJPProposal.objects.create(excursion=self.ex2, title="Kurs")
+        start = timezone.datetime(2024, 7, 12, 10, 0, tzinfo=datetime.UTC)
+        Intervention.objects.create(
+            ljp_proposal=proposal, date_start=start, duration=3, activity="Knoten"
+        )
+        Intervention.objects.create(ljp_proposal=proposal, date_start=start, activity="Pause")
+        self.ex2.refresh_from_db()
+        self.assertEqual(self.ex2.total_intervention_hours, 3)
+        self.assertEqual(
+            self.ex2.seminar_time_per_day,
+            [{"day": start.date(), "total_duration": 3, "sum_days": 0.5}],
+        )
+        report = get_template("members/seminar_report_docx.tex").render(
+            {"memberlist": self.ex2, "settings": settings}
+        )
+        self.assertIn("& 3,00 h", report)
+        self.assertIn("& --", report)
+        self.assertIn("Summe: 3,00 h", report)
+
     def test_relative_costs(self):
         # after deducting contributions, the total costs should still be non-negative
         self.assertGreaterEqual(self.ex2.total_relative_costs, 0)
 
     def test_payable_ljp_contributions(self):
         self.assertGreaterEqual(self.ex2.payable_ljp_contributions, 0)
-        self.st.ljp_to = self.fritz
+        answer(self.st, ljp_to=self.fritz.pk)
         self.assertGreaterEqual(self.ex2.payable_ljp_contributions, 0)
 
     def test_get_tour_type(self):
@@ -1547,7 +1892,7 @@ class PDFActionMixin:
         c = Client()
         c.login(username=username, password="secret")
 
-        url = reverse("admin:members_%s_action" % model, args=(pk,))
+        url = reverse(f"admin:members_{model}_{name}", args=(pk,))
         if not post_data:
             post_data = {name: "hoho"}
         response = c.post(url, post_data)
@@ -1606,7 +1951,7 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
             email=settings.TEST_MAIL,
             gender=MALE,
         )
-        self.st = Statement.objects.create(night_cost=11, subsidy_to=fr)
+        self.st = Statement.objects.create(inputs={"night_cost": "11", "subsidy_to": fr.pk})
         file = SimpleUploadedFile("proof.pdf", b"file_content", content_type="application/pdf")
         self.bill = Bill.objects.create(
             statement=self.st,
@@ -1633,7 +1978,7 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
             excursion=self.ex2,
         )
         self.st_ljp = Statement.objects.create(
-            night_cost=11, subsidy_to=fr, ljp_to=fr, excursion=self.ex2
+            excursion=self.ex2, inputs={"night_cost": "11", "subsidy_to": fr.pk, "ljp_to": fr.pk}
         )
         self.bill_no_proof = Bill.objects.create(
             statement=self.st_ljp,
@@ -1684,7 +2029,7 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
 
         field = Freizeit._meta.get_field("jugendleiter")
         queryset = self.admin.formfield_for_manytomany(field, request).queryset
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             queryset,
             u.member.filter_queryset_by_permissions(model=Member),
             msg="Field queryset does not match filtered queryset from models.",
@@ -1693,7 +2038,7 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
 
         u.member.user = None
         queryset = self.admin.formfield_for_manytomany(field, request).queryset
-        self.assertQuerysetEqual(queryset, Member.objects.none())
+        self.assertQuerySetEqual(queryset, Member.objects.none())
 
         c = self._login("materialwarden")
         response = c.get(url)
@@ -1705,7 +2050,7 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         field = Freizeit._meta.get_field("jugendleiter")
         queryset = self.admin.formfield_for_manytomany(field, request).queryset
         # material warden can list everyone
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             queryset,
             Member.objects.all(),
             msg="Field queryset does not match all members.",
@@ -1713,26 +2058,26 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         )
 
         queryset = self.admin.formfield_for_manytomany(field, None).queryset
-        self.assertQuerysetEqual(queryset, Member.objects.none())
+        self.assertQuerySetEqual(queryset, Member.objects.none())
 
     @mock.patch("members.pdf.render_tex")
     def test_seminar_report_post(self, mocked_fun):
         c = self._login("standard")
-        url = reverse("admin:members_freizeit_action", args=(self.ex.pk,))
-        response = c.post(url, data={"seminar_report": ""})
+        url = reverse("admin:members_freizeit_seminar_report", args=(self.ex.pk,))
+        response = c.post(url)
         self.assertEqual(response.status_code, HTTPStatus.FOUND)
 
         c = self._login("superuser")
-        url = reverse("admin:members_freizeit_action", args=(self.ex.pk,))
-        response = c.post(url, data={"seminar_report": ""}, follow=True)
+        url = reverse("admin:members_freizeit_seminar_report", args=(self.ex.pk,))
+        response = c.post(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
             response,
             _("This excursion does not have a LJP proposal. Please add one and try again."),
         )
 
-        url = reverse("admin:members_freizeit_action", args=(self.ex2.pk,))
-        response = c.post(url, data={"seminar_report": "", "apply": ""})
+        url = reverse("admin:members_freizeit_seminar_report", args=(self.ex2.pk,))
+        response = c.post(url, data={"apply": ""})
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("A seminar report consists of multiple components:"))
 
@@ -1760,6 +2105,35 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("Excursion not found."))
 
+        # Test download_ljp_proofs without statement
+        ex_no_stmt = Freizeit.objects.create(
+            name="No statement",
+            kilometers_traveled=100,
+            tour_type=GEMEINSCHAFTS_TOUR,
+            tour_approach=MUSKELKRAFT_ANREISE,
+            difficulty=1,
+        )
+        url = reverse("admin:members_freizeit_download_ljp_proofs", args=(ex_no_stmt.pk,))
+        response = c.get(url, follow=True)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertContains(
+            response,
+            _("This excursion does not have a LJP proposal. Please add one and try again."),
+        )
+
+        # Add LJP proposal but still no statement
+        LJPProposal.objects.create(
+            title="Test proposal",
+            category=LJPProposal.LJP_STAFF_TRAINING,
+            goal=LJPProposal.LJP_QUALIFICATION,
+            goal_strategy="test strategy",
+            not_bw_reason=LJPProposal.NOT_BW_ROOMS,
+            excursion=ex_no_stmt,
+        )
+        response = c.get(url, follow=True)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertContains(response, _("This excursion does not have a statement."))
+
     def test_download_seminar_vbk(self):
         url = reverse("admin:members_freizeit_download_ljp_vbk", args=(self.ex2.pk,))
         c = self._login("superuser")
@@ -1778,34 +2152,39 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         response = c.get(url)
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
+    def test_download_ljp_proofs(self):
+        url = reverse("admin:members_freizeit_download_ljp_proofs", args=(self.ex2.pk,))
+        c = self._login("superuser")
+        response = c.get(url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+
     @mock.patch("members.pdf.fill_pdf_form")
     def test_sjr_application_post(self, mocked_fun):
-        url = reverse("admin:members_freizeit_action", args=(self.ex.pk,))
+        url = reverse("admin:members_freizeit_sjr_application", args=(self.ex.pk,))
         c = self._login("standard")
-        response = c.post(url, data={"sjr_application": ""})
+        response = c.post(url)
         self.assertEqual(response.status_code, HTTPStatus.FOUND)
 
         c = self._login("superuser")
-        response = c.post(url, data={"sjr_application": ""})
+        response = c.post(url)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
             response, _("Here you can generate an allowance application for the SJR.")
         )
 
-        response = c.post(url, data={"sjr_application": "", "apply": ""})
+        response = c.post(url, data={"apply": ""})
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("Please select an invoice."))
 
         self.st.excursion = self.ex
         self.st.save()
-        response = c.post(url, data={"sjr_application": "", "apply": ""})
+        response = c.post(url, data={"apply": ""})
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("Please select an invoice."))
 
         response = c.post(
             url,
             data={
-                "sjr_application": "",
                 "apply": "",
                 "invoice": self.bill.proof.path,
             },
@@ -1820,25 +2199,22 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         self._test_pdf("notes_list", self.ex.pk)
         self._test_pdf("notes_list", self.ex.pk, username="standard", invalid=True)
 
-    def test_wrong_action_freizeit(self):
-        return self._test_pdf("asdf", self.ex.pk, invalid=True)
-
     def test_finance_overview_no_statement_post(self):
-        url = reverse("admin:members_freizeit_action", args=(self.ex.pk,))
+        url = reverse("admin:members_freizeit_finance_overview", args=(self.ex.pk,))
         c = self._login("superuser")
         # no statement yields redirect
-        response = c.post(url, data={"finance_overview": ""}, follow=True)
+        response = c.post(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
             response, _("No statement found. Please add a statement and then retry.")
         )
 
     def test_finance_overview_invalid_post(self):
-        url = reverse("admin:members_freizeit_action", args=(self.ex2.pk,))
+        url = reverse("admin:members_freizeit_finance_overview", args=(self.ex2.pk,))
         c = self._login("superuser")
 
         # bill with missing proof
-        response = c.post(url, data={"finance_overview": "", "apply": ""}, follow=True)
+        response = c.post(url, data={"apply": ""}, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
             response,
@@ -1848,9 +2224,9 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         )
 
         # invalidate allowance_to
-        self.st_ljp.allowance_to.add(self.yl1)
+        also(self.st_ljp, "allowance_to", self.yl1)
 
-        response = c.post(url, data={"finance_overview": "", "apply": ""}, follow=True)
+        response = c.post(url, data={"apply": ""}, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(
             response,
@@ -1860,22 +2236,22 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         )
 
     def test_finance_overview_post(self):
-        url = reverse("admin:members_freizeit_action", args=(self.ex.pk,))
+        url = reverse("admin:members_freizeit_finance_overview", args=(self.ex.pk,))
         c = self._login("superuser")
         # set statement
         self.st.excursion = self.ex
         self.st.save()
         # render overview
-        response = c.post(url, data={"finance_overview": ""})
+        response = c.post(url)
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("This is the estimated cost and contribution summary:"))
         # submit fails because allowance_to is wrong
-        response = c.post(url, data={"finance_overview": "", "apply": ""})
+        response = c.post(url, data={"apply": ""})
         self.assertEqual(response.status_code, HTTPStatus.FOUND)
         # submit succeeds after fixing allowance_to
-        self.st.allowance_to.add(self.yl1)
-        self.st.allowance_to.add(self.yl2)
-        response = c.post(url, data={"finance_overview": "", "apply": ""})
+        also(self.st, "allowance_to", self.yl1)
+        also(self.st, "allowance_to", self.yl2)
+        response = c.post(url, data={"apply": ""})
         self.assertEqual(response.status_code, HTTPStatus.FOUND)
 
     def test_save_model_with_statement(self):
@@ -1918,6 +2294,73 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         response = c.get(f"{url}?members={members_json}")
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
+    def test_ljp_proposal_form_clean_qualification_with_staff_training(self):
+        """LJP_QUALIFICATION can only combine with LJP_STAFF_TRAINING - should pass."""
+        from members.admin import LJPProposalForm
+
+        form = LJPProposalForm(
+            data={
+                "title": "Test",
+                "goal": LJPProposal.LJP_QUALIFICATION,
+                "category": LJPProposal.LJP_STAFF_TRAINING,
+                "goal_strategy": "test",
+            }
+        )
+        self.assertTrue(form.is_valid())
+
+    def test_ljp_proposal_form_clean_qualification_with_educational_fails(self):
+        """LJP_QUALIFICATION with LJP_EDUCATIONAL - should fail validation."""
+        from members.admin import LJPProposalForm
+
+        form = LJPProposalForm(
+            data={
+                "title": "Test",
+                "goal": LJPProposal.LJP_QUALIFICATION,
+                "category": LJPProposal.LJP_EDUCATIONAL,
+                "goal_strategy": "test",
+            }
+        )
+        self.assertFalse(
+            form.is_valid(),
+            "Form should be invalid when LJP_QUALIFICATION is combined with LJP_EDUCATIONAL",
+        )
+
+    def test_ljp_proposal_form_clean_other_goals_with_educational(self):
+        """Other goals can only combine with LJP_EDUCATIONAL - should pass."""
+        from members.admin import LJPProposalForm
+
+        for goal in [
+            LJPProposal.LJP_PARTICIPATION,
+            LJPProposal.LJP_DEVELOPMENT,
+            LJPProposal.LJP_ENVIRONMENT,
+        ]:
+            form = LJPProposalForm(
+                data={
+                    "title": "Test",
+                    "goal": goal,
+                    "category": LJPProposal.LJP_EDUCATIONAL,
+                    "goal_strategy": "test",
+                }
+            )
+            self.assertTrue(form.is_valid(), f"Goal {goal} should be valid with LJP_EDUCATIONAL")
+
+    def test_ljp_proposal_form_clean_other_goals_with_staff_training_fails(self):
+        """Other goals with LJP_STAFF_TRAINING - should fail validation."""
+        from members.admin import LJPProposalForm
+
+        form = LJPProposalForm(
+            data={
+                "title": "Test",
+                "goal": LJPProposal.LJP_PARTICIPATION,
+                "category": LJPProposal.LJP_STAFF_TRAINING,
+                "goal_strategy": "test",
+            }
+        )
+        self.assertFalse(
+            form.is_valid(),
+            "Form should be invalid when other goals are combined with LJP_STAFF_TRAINING",
+        )
+
 
 class MemberNoteListAdminTestCase(AdminTestCase, PDFActionMixin):
     def setUp(self):
@@ -1942,9 +2385,6 @@ class MemberNoteListAdminTestCase(AdminTestCase, PDFActionMixin):
         self._test_pdf(
             "summary", self.note.pk, model="membernotelist", username="standard", invalid=True
         )
-
-    def test_wrong_action_membernotelist(self):
-        return self._test_pdf("asdf", self.note.pk, invalid=True, model="membernotelist")
 
     def test_change(self):
         c = self._login("superuser")
@@ -1977,6 +2417,26 @@ class MemberNoteListAdminTestCase(AdminTestCase, PDFActionMixin):
         queryset = MemberNoteList.filter_queryset_by_change_permissions(user)
         # Should return empty queryset
         self.assertEqual(queryset.count(), 0)
+
+
+class MemberOnListInlineFormTestCase(TestCase):
+    def test_has_changed_with_prefilled(self):
+        """Test that has_changed on member field works correctly when prefilled=True."""
+        # Create a test member
+        member = Member.objects.create(
+            prename="Test",
+            lastname="User",
+            birth_date=timezone.now().date(),
+            email=settings.TEST_MAIL,
+            gender=MALE,
+        )
+
+        form = MemberOnListInlineForm(prefilled=True)
+
+        # Test that has_changed returns True for non-empty data
+        self.assertTrue(form.fields["member"].has_changed(None, str(member.pk)))
+        # Test that has_changed returns False for empty string
+        self.assertFalse(form.fields["member"].has_changed(None, ""))
 
 
 class MemberWaitingListAdminTestCase(AdminTestCase):
@@ -2031,16 +2491,17 @@ class MemberWaitingListAdminTestCase(AdminTestCase):
                 ),
             )
 
+    # TODO: check if this test is still required for coverage
     def test_invite_view_invalid(self):
         c = self._login("superuser")
         url = reverse("admin:members_memberwaitinglist_invite", args=(12312,))
 
         response = c.get(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertContains(response, _("A waiter with this ID does not exist."))
+        self.assertContains(response, _("%(modelname)s not found.") % {"modelname": _("Waiter")})
 
     def test_invite_view_post(self):
-        c = self._login("standard")
+        c = self._login("waitinglistmanager")
         url = reverse("admin:members_memberwaitinglist_invite", args=(self.waiter.pk,))
 
         response = c.get(url)
@@ -2152,15 +2613,15 @@ class MemberUnconfirmedAdminTestCase(AdminTestCase):
         request = self.factory.get("/")
         request.user = User.objects.get(username="superuser")
         qs = self.admin.get_queryset(request)
-        self.assertQuerysetEqual(qs, MemberUnconfirmedProxy.objects.all(), ordered=False)
+        self.assertQuerySetEqual(qs, MemberUnconfirmedProxy.objects.all(), ordered=False)
 
         request.user = User.objects.create(username="test", password="secret")
         qs = self.admin.get_queryset(request)
-        self.assertQuerysetEqual(qs, MemberUnconfirmedProxy.objects.none(), ordered=False)
+        self.assertQuerySetEqual(qs, MemberUnconfirmedProxy.objects.none(), ordered=False)
 
         request.user = User.objects.get(username="standard")
         qs = self.admin.get_queryset(request)
-        self.assertQuerysetEqual(qs, MemberUnconfirmedProxy.objects.none(), ordered=False)
+        self.assertQuerySetEqual(qs, MemberUnconfirmedProxy.objects.none(), ordered=False)
 
     def test_request_registration_form_invalid(self):
         c = self._login("standard")
@@ -2288,6 +2749,22 @@ class MemberUnconfirmedAdminTestCase(AdminTestCase):
         # By default, standard users may access the member unconfirmed listing (but only view
         # the relevant registrations)
         self.assertEqual(response.status_code, HTTPStatus.OK)
+
+    def test_display_confirmed_alternative_mail(self):
+        # No alternative email → dash
+        self.reg.alternative_email = ""
+        self.assertEqual(self.admin.display_confirmed_alternative_mail(self.reg), "-")
+
+        # Alternative email set, confirmed → yes icon
+        self.reg.alternative_email = "alt@example.com"
+        self.reg.confirmed_alternative_mail = True
+        result = self.admin.display_confirmed_alternative_mail(self.reg)
+        self.assertIn("icon-yes.svg", result)
+
+        # Alternative email set, not confirmed → no icon
+        self.reg.confirmed_alternative_mail = False
+        result = self.admin.display_confirmed_alternative_mail(self.reg)
+        self.assertIn("icon-no.svg", result)
 
     def test_response_change_confirm(self):
         request = self.factory.post("/", {"_confirm": True})
@@ -3019,7 +3496,7 @@ class EchoViewTestCase(BasicMemberTestCase):
         response = self.client.post(
             url,
             data=dict(
-                REGISTRATION_DATA,
+                ECHO_DATA,
                 key=self.key,
                 password=self.fritz.echo_password,
                 save="",
@@ -3038,7 +3515,7 @@ class EchoViewTestCase(BasicMemberTestCase):
         response = self.client.post(
             url,
             data=dict(
-                REGISTRATION_DATA,
+                ECHO_DATA,
                 **EMERGENCY_CONTACT_DATA,
                 key=self.key,
                 password=self.fritz.echo_password,
@@ -3047,6 +3524,34 @@ class EchoViewTestCase(BasicMemberTestCase):
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("Your data was successfully updated."))
+        self.fritz.refresh_from_db()
+        self.assertEqual(self.fritz.dav_badge_no, ECHO_DATA["dav_badge_no"])
+
+    def test_post_save_without_dav_badge_no(self):
+        # the DAV membership number is mandatory for echoing
+        data = dict(ECHO_DATA, **EMERGENCY_CONTACT_DATA)
+        data["dav_badge_no"] = ""
+        url = reverse("members:echo")
+        response = self.client.post(
+            url,
+            data=dict(
+                data,
+                key=self.key,
+                password=self.fritz.echo_password,
+                save="",
+            ),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertContains(
+            response,
+            _(
+                "Here is your current data. Please check if it is up to date and change accordingly."
+            ),
+        )
+        self.assertIn("dav_badge_no", response.context["form"].errors)
+        self.fritz.refresh_from_db()
+        self.assertFalse(self.fritz.echoed)
+        self.assertEqual(self.fritz.dav_badge_no, "")
 
     def test_post_save_without_registration_form(self):
         # Clear registration form to test member without registration_form case
@@ -3056,7 +3561,7 @@ class EchoViewTestCase(BasicMemberTestCase):
         response = self.client.post(
             url,
             data=dict(
-                REGISTRATION_DATA,
+                ECHO_DATA,
                 **EMERGENCY_CONTACT_DATA,
                 key=self.key,
                 password=self.fritz.echo_password,
@@ -3091,23 +3596,106 @@ class StatementOnListFormTestCase(BasicMemberTestCase):
         )
         self.ex.jugendleiter.add(self.fritz)
         self.ex.save()
-        self.st = Statement.objects.create(excursion=self.ex, night_cost=42, subsidy_to=None)
-        self.st.allowance_to.add(self.fritz)
+        self.st = Statement.objects.create(excursion=self.ex, inputs={"night_cost": "42"})
+        also(self.st, "allowance_to", self.fritz)
         self.st.save()
 
-    def test_clean(self):
-        form = StatementOnListForm(parent_obj=self.ex, instance=self.st)
-        # should not raise any error
-        form.cleaned_data = {"excursion": self.ex, "allowance_to": None}
-        form.clean()
+    def form(self, **kwargs):
+        """The derived form for this excursion's statement."""
+        return statement_answer_form(self.st)(parent_obj=self.ex, instance=self.st, **kwargs)
 
-        # should raise Validation error because too many allowance_to are listed
-        form.cleaned_data = {
-            "excursion": self.ex,
-            "allowance_to": Member.objects.filter(pk=self.fritz.pk),
-        }
+    def test_the_fields_are_the_questions_the_rules_ask(self):
+        """Not four columns any more: whatever the section's rules declare.
+
+        Neuter it — put ``fields = ["night_cost", ...]`` back on the form —
+        and this goes red on the labels, which are the ruleset's own German
+        rather than a model's ``verbose_name``.
+        """
+        form = self.form()
+        self.assertEqual(
+            list(form.fields),
+            ["night_cost", "allowance_to", "subsidy_to", "ljp_to"],
+        )
+        self.assertEqual(form.fields["night_cost"].label, "Preis pro Übernachtung")
+        self.assertIn("Übernachtung", form.fields["night_cost"].help_text)
+        # Only the youth leaders of this excursion are offered, which is the
+        # domain the declaration carries rather than a queryset assigned here.
+        self.assertEqual(
+            [choice[0] for choice in form.fields["subsidy_to"].choices],
+            ["", self.fritz.pk],
+        )
+        # The answer the statement carries seeds the field.
+        self.assertEqual(form.initial["night_cost"], "42")
+
+    def test_an_answer_is_saved_under_the_key_the_rules_declared(self):
+        form = self.form(
+            data={
+                "night_cost": "27.00",
+                "allowance_to": [],
+                "subsidy_to": str(self.fritz.pk),
+                "ljp_to": "",
+            }
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        self.st.refresh_from_db()
+        self.assertEqual(self.st.inputs["night_cost"], "27.00")
+        self.assertEqual(self.st.inputs["subsidy_to"], self.fritz.pk)
+        self.assertIsNone(self.st.inputs["ljp_to"])
+        self.assertEqual(self.st.inputs["allowance_to"], [])
+
+    def test_a_value_the_field_already_rejected_is_not_asked_about_twice(self):
+        """The field's own error stands; the declaration is not asked again.
+
+        ``DecimalField`` has already said "enter a number", and running
+        ``clean_value`` over the ``None`` it left behind would add "is not an
+        amount of money" under the same answer.
+        """
+        form = self.form(
+            data={"night_cost": "zwölf", "allowance_to": [], "subsidy_to": "", "ljp_to": ""}
+        )
+        self.assertFalse(form.is_valid())
+        self.assertEqual(len(form.errors["night_cost"]), 1)
+        self.assertNotIn("night_cost", form.answers)
+
+    def test_too_many_recipients_is_an_error_on_that_answer(self):
         self.assertGreater(1, self.ex.approved_staff_count)
-        self.assertRaises(ValidationError, form.clean)
+        form = self.form(
+            data={
+                "night_cost": "0",
+                "allowance_to": [str(self.fritz.pk)],
+                "subsidy_to": "",
+                "ljp_to": "",
+            }
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("genehmigt", " ".join(form.errors["allowance_to"]))
+
+    def test_the_inline_asks_the_declarations_for_its_fields(self):
+        """Including for an excursion that has no statement yet.
+
+        The inline renders an empty form (``extra = 1``), so the questions have
+        to be derivable before there is a row to ask them of.
+        """
+        inline = StatementOnListInline(Freizeit, AdminSite())
+        request = RequestFactory().get("/")
+        request.user = User.objects.create_superuser("inline-admin", "a@localhost", "pw")
+        self.assertEqual(
+            inline.get_fields(request, self.ex),
+            ["night_cost", "allowance_to", "subsidy_to", "ljp_to"],
+        )
+        bare = Freizeit.objects.create(
+            name="Ohne Abrechnung",
+            kilometers_traveled=1,
+            tour_type=GEMEINSCHAFTS_TOUR,
+            tour_approach=MUSKELKRAFT_ANREISE,
+            difficulty=1,
+        )
+        self.assertEqual(
+            inline.get_fields(request, bare),
+            ["night_cost", "allowance_to", "subsidy_to", "ljp_to"],
+        )
+        self.assertIsNotNone(inline.get_formset(request, bare))
 
 
 class KlettertreffAdminTestCase(AdminTestCase):
@@ -3180,6 +3768,23 @@ class GroupAdminTestCase(AdminTestCase):
         c = self._login("superuser")
         response = c.post(url, data={"group_checklist": ""}, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(response.headers["Content-Type"], "application/pdf")
+        # A header alone is no document: parse it, so a truncated file fails.
+        self.assertTrue(response.content.startswith(b"%PDF"), response.content[:64])
+        self.assertGreaterEqual(len(PdfReader(BytesIO(response.content)).pages), 1)
+
+    def test_group_checklist_without_public_groups(self):
+        """Without a public group there is nothing to typeset — say so.
+
+        pdflatex would end in "No pages of output" and leave a zero-byte PDF,
+        which used to be served as a perfectly ordinary download.
+        """
+        Group.objects.update(show_website=False)
+        url = reverse("admin:members_group_action")
+        c = self._login("superuser")
+        response = c.post(url, data={"group_checklist": ""}, follow=True)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(response.redirect_chain[-1][0], reverse("admin:members_group_changelist"))
 
 
 class FilteredMemberFieldMixinTestCase(AdminTestCase):
@@ -3206,7 +3811,7 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         request.user = User.objects.get(username="superuser")
         db_field = Member._meta.get_field("group")
         member_admin = MemberAdmin(Member, AdminSite())
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             self.custom_member_admin.formfield_for_manytomany(db_field, request).queryset,
             member_admin.formfield_for_manytomany(db_field, request).queryset,
             ordered=False,
@@ -3219,7 +3824,7 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         request.user = User.objects.get(username="superuser")
         db_field = Group._meta.get_field("contact_email")
         gr_admin = GroupAdmin(Group, AdminSite())
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             self.admin.formfield_for_foreignkey(db_field, request).queryset,
             gr_admin.formfield_for_foreignkey(db_field, request).queryset,
         )
@@ -3231,25 +3836,25 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         # if user has `members.list_global_member`, the filter returns all fields
         request.user = User.objects.get(username="superuser")
         field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), request)
-        self.assertQuerysetEqual(field.queryset, Member.objects.all(), ordered=False)
+        self.assertQuerySetEqual(field.queryset, Member.objects.all(), ordered=False)
 
         # if not, it is filtered by permissions
         u = User.objects.get(username="standard")
         request.user = u
         field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), request)
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             field.queryset, u.member.filter_queryset_by_permissions(model=Member), ordered=False
         )
 
         # if no request is passed, no members are shown
         field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), None)
-        self.assertQuerysetEqual(field.queryset, Member.objects.none())
+        self.assertQuerySetEqual(field.queryset, Member.objects.none())
 
         # if user has no associated member and does not have the special permission,
         # the filter returns nothing
         request.user = User.objects.get(username="foobar")
         field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), request)
-        self.assertQuerysetEqual(field.queryset, Member.objects.none(), ordered=False)
+        self.assertQuerySetEqual(field.queryset, Member.objects.none(), ordered=False)
 
     def test_filter_foreignkey(self):
         url = reverse("admin:members_memberwaitinglist_changelist")
@@ -3260,7 +3865,7 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         field = self.admin.formfield_for_foreignkey(
             KlettertreffAttendee._meta.get_field("member"), request
         )
-        self.assertQuerysetEqual(field.queryset, Member.objects.all(), ordered=False)
+        self.assertQuerySetEqual(field.queryset, Member.objects.all(), ordered=False)
 
         # if not, it is filtered by permissions
         u = User.objects.get(username="standard")
@@ -3268,7 +3873,7 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         field = self.admin.formfield_for_foreignkey(
             KlettertreffAttendee._meta.get_field("member"), request
         )
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             field.queryset, u.member.filter_queryset_by_permissions(model=Member), ordered=False
         )
 
@@ -3276,7 +3881,7 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         field = self.admin.formfield_for_foreignkey(
             KlettertreffAttendee._meta.get_field("member"), None
         )
-        self.assertQuerysetEqual(field.queryset, Member.objects.none())
+        self.assertQuerySetEqual(field.queryset, Member.objects.none())
 
         # if user has no associated member and does not have the special permission,
         # the filter returns nothing
@@ -3284,7 +3889,7 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         field = self.admin.formfield_for_foreignkey(
             KlettertreffAttendee._meta.get_field("member"), request
         )
-        self.assertQuerysetEqual(field.queryset, Member.objects.none(), ordered=False)
+        self.assertQuerySetEqual(field.queryset, Member.objects.none(), ordered=False)
 
 
 class ActivityCategoryTestCase(TestCase):
@@ -3321,6 +3926,15 @@ class GroupTestCase(BasicMemberTestCase):
         self.assertGreater(len(self.alp.get_age_info()), 0)
         self.assertEqual(self.jl.get_age_info(), "")
 
+    def test_get_weekday_display_info(self):
+        self.assertGreater(len(self.alp.get_weekday_display_info()), 0)
+        self.assertEqual(self.spiel.get_weekday_display_info(), "")
+
+    def test_get_time_slot_info(self):
+        self.assertIn("15:00", self.alp.get_time_slot_info())
+        self.assertIn("17:00", self.alp.get_time_slot_info())
+        self.assertEqual(self.spiel.get_time_slot_info(), "")
+
     def test_get_invitation_text_template(self):
         alp_text = self.alp.get_invitation_text_template()
         spiel_text = self.spiel.get_invitation_text_template()
@@ -3334,6 +3948,15 @@ class GroupTestCase(BasicMemberTestCase):
 
         # check that method does not crash if no age info exists
         self.assertGreater(len(self.jl.get_invitation_text_template()), 0)
+
+    @override_settings(ROOT_URLCONF="members.tests.urls_without_startpage")
+    def test_get_invitation_text_template_without_public_group_pages(self):
+        # A group shown on the website, while the public pages aren't routed
+        # (redirect mode): the text is still built, just without the link.
+        self.assertTrue(self.alp.show_website)
+        alp_text = self.alp.get_invitation_text_template()
+        self.assertIn(str(WEEKDAYS[self.alp.weekday][1]), alp_text)
+        self.assertNotIn("gruppen/", alp_text)
 
 
 class NewMemberOnListTestCase(BasicMemberTestCase):
@@ -3496,14 +4119,14 @@ class AgeFilterTestCase(MemberWaitingListFilterTestCase):
     def test_queryset_no_value(self):
         fil = AgeFilter(None, {}, MemberWaitingList, self.admin)
         qs = MemberWaitingList.objects.all()
-        self.assertQuerysetEqual(fil.queryset(None, qs), qs, ordered=False)
+        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
 
     def test_queryset(self):
-        fil = AgeFilter(None, {"age": 12}, MemberWaitingList, self.admin)
+        fil = AgeFilter(None, {"age": [12]}, MemberWaitingList, self.admin)
         request = self.factory.get("/")
         request.user = User.objects.get(username="superuser")
         qs = self.admin.get_queryset(request)
-        self.assertQuerysetEqual(
+        self.assertQuerySetEqual(
             fil.queryset(request, qs), qs.filter(birth_date_delta=12), ordered=False
         )
 
@@ -3512,13 +4135,46 @@ class InvitedToGroupFilterTestCase(MemberWaitingListFilterTestCase):
     def test_queryset_no_value(self):
         fil = InvitedToGroupFilter(None, {}, MemberWaitingList, self.admin)
         qs = MemberWaitingList.objects.all()
-        self.assertQuerysetEqual(fil.queryset(None, qs), qs, ordered=False)
+        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
 
     def test_queryset(self):
         fil = InvitedToGroupFilter(
-            None, {"pending_group_invitation": self.staff.pk}, MemberWaitingList, self.admin
+            None, {"pending_group_invitation": [self.staff.pk]}, MemberWaitingList, self.admin
         )
         request = self.factory.get("/")
         request.user = User.objects.get(username="superuser")
         qs = self.admin.get_queryset(request)
-        self.assertQuerysetEqual(fil.queryset(request, qs).distinct(), [self.waiter], ordered=False)
+        self.assertQuerySetEqual(fil.queryset(request, qs).distinct(), [self.waiter], ordered=False)
+
+
+class ParticipantFilterTestCase(AdminTestCase):
+    def setUp(self):
+        super().setUp(model=Freizeit, admin=FreizeitAdmin)
+        self.ex = Freizeit.objects.create(
+            name="Wild trip",
+            kilometers_traveled=120,
+            tour_type=GEMEINSCHAFTS_TOUR,
+            tour_approach=MUSKELKRAFT_ANREISE,
+            difficulty=1,
+        )
+        self.ex_no_participant = Freizeit.objects.create(
+            name="Wild trip 2",
+            kilometers_traveled=120,
+            tour_type=GEMEINSCHAFTS_TOUR,
+            tour_approach=MUSKELKRAFT_ANREISE,
+            difficulty=1,
+        )
+        member = User.objects.get(username="standard").member
+        NewMemberOnList.objects.create(member=member, memberlist=self.ex)
+
+    def test_queryset_no_value(self):
+        fil = InvitedToGroupFilter(None, {}, Freizeit, self.admin)
+        qs = Freizeit.objects.all()
+        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
+
+    def test_queryset(self):
+        member = User.objects.get(username="standard").member
+        fil = ParticipantFilter(None, {"has_participant": [member.pk]}, Freizeit, self.admin)
+        request = self.factory.get("/")
+        qs = Freizeit.objects.all()
+        self.assertQuerySetEqual(fil.queryset(request, qs), [self.ex], ordered=False)
