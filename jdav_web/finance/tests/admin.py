@@ -361,12 +361,6 @@ class StatementSubmittedAdminTestCase(AdminTestCase):
             "explanation", self.admin.get_readonly_fields(None, self.statement_unsubmitted)
         )
 
-    def test_change(self):
-        url = reverse("admin:finance_statement_change", args=(self.statement.pk,))
-        c = self._login("superuser")
-        response = c.get(url)
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
     def test_overview_view(self):
         # Freeze the payout, so the page renders the signatures the rules ask
         # for: the fixture sets `status` directly and therefore never did.

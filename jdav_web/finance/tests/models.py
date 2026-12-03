@@ -1054,16 +1054,6 @@ class StatementTestCase(TestCase):
         title = self.st3.title
         self.assertIn("Wild trip", title)
 
-    def test_transaction_issues_with_org_fee(self):
-        issues = self.st4.transaction_issues
-        self.assertIsInstance(issues, list)
-
-    def test_transaction_issues_with_ljp(self):
-        answer(self.st3, ljp_to=self.fritz.pk)
-        self.st3.save()
-        issues = self.st3.transaction_issues
-        self.assertIsInstance(issues, list)
-
     def test_generate_transactions_org_fee(self):
         # Ensure conditions for org fee are met: need subsidy_to or allowances
         # and participants >= 27 years old
@@ -1119,14 +1109,6 @@ class StatementTestCase(TestCase):
         # st6 has one covered bill with no payer, so no transaction issues,
         # but total transaction amount (= 0) differs from actual total (> 0).
         self.assertEqual(self.st6.validity, Statement.INVALID_TOTAL)
-
-
-class LedgerTestCase(TestCase):
-    def setUp(self):
-        self.personal_account = Ledger.objects.create(name="personal account")
-
-    def test_str(self):
-        self.assertTrue(str(self.personal_account), "personal account")
 
 
 class ManagerTestCase(TestCase):

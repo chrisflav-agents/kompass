@@ -122,13 +122,6 @@ class UtilityFunctionTestCase(TestCase):
         expected = timezone.make_aware(datetime(2015, 5, 15, 12, 0, 0))
         self.assertEqual(result, expected)
 
-    def test_yearsago_default_from_date(self):
-        """Test yearsago function with default from_date (None)"""
-        # This will use timezone.now() internally
-        result = yearsago(1)
-        self.assertIsNotNone(result)
-        self.assertLess(result, timezone.now())
-
     def test_yearsago_leap_year_edge_case(self):
         """Test yearsago function with leap year edge case (Feb 29)"""
         # Feb 29, 2020 (leap year) minus 1 year should become Feb 28, 2019

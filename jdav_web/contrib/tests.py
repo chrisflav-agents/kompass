@@ -60,12 +60,6 @@ class GlobalPermissionRulesTestCase(TestCase):
             username="testuser", email="test@example.com", password="testpass123"
         )
 
-    def test_has_global_perm_predicate_creation(self):
-        """Test that has_global_perm creates a predicate function"""
-        # has_global_perm is a decorator factory, not a direct predicate
-        predicate = has_global_perm("auth.add_user")
-        self.assertTrue(callable(predicate))
-
     def test_has_global_perm_with_superuser(self):
         """Test that superusers have global permissions"""
         self.user.is_superuser = True

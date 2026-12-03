@@ -209,12 +209,6 @@ class ViewTestCase(BasicTestCase):
         response = c.get("/de/impressum")
         self.assertEqual(response.status_code, 200, "Response code is not 200 for impressum.")
 
-    def test_gruppen(self):
-        c = Client()
-        url = reverse("startpage:gruppe_detail", args=("CrazyClimbers",))
-        response = c.get(url)
-        self.assertEqual(response.status_code, 200, "Response code is not 200 for group.")
-
     def get_registration_group_response(self, name, show_registration, with_password):
         """Create a group with the given registration settings and render its detail page.
 

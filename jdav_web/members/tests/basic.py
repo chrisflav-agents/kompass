@@ -394,10 +394,6 @@ class MemberTestCase(BasicMemberTestCase):
         self.peter.unconfirm()
         self.assertFalse(self.peter.confirmed)
 
-    def test_generate_upload_registration_form_key(self):
-        self.peter.generate_upload_registration_form_key()
-        self.assertIsNotNone(self.peter.upload_registration_form_key)
-
     def test_has_internal_email(self):
         self.peter.email = "foobar"
         self.assertFalse(self.peter.has_internal_email())

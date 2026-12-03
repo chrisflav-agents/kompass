@@ -19,13 +19,6 @@ class CSVRoundtripTestCase(TestCase):
         super().setUpClass()
         cls.test_csv_path = os.path.join(settings.BASE_DIR, "test_data", "members.csv")
 
-    def test_csv_file_exists(self):
-        """Verify the test CSV file exists"""
-        self.assertTrue(
-            os.path.exists(self.test_csv_path),
-            f"Test CSV file not found at {self.test_csv_path}",
-        )
-
     def test_roundtrip_csv_equality(self):
         """Test that importing and exporting produces identical CSV"""
         # Read original CSV

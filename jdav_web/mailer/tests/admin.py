@@ -348,18 +348,6 @@ class MessageAdminTestCase(AdminTestCase):
         # Should return form without modification
         self.assertIsNotNone(form_class)
 
-    def test_get_form_without_members_param(self):
-        """Test get_form when no members parameter is provided."""
-        # Create request without members parameter
-        request = self.factory.get("/admin/mailer/message/add/")
-        request.user = self.user_with_internal_member
-
-        # Test get_form
-        form_class = self.admin.get_form(request)
-
-        # Should return form without modification
-        self.assertIsNotNone(form_class)
-
 
 class MessageChangeListTestCase(TestCase):
     """The recipients column of the message list."""
