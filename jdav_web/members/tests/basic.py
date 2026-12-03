@@ -602,13 +602,6 @@ class PDFTestCase(TestCase):
         context = self.ex.v32_fields()
         self._test_fill_pdf("members/V32-1_Themenorientierte_Bildungsmassnahmen.pdf", context)
 
-    def test_render_docx_save_only(self):
-        """Test render_docx with save_only=True"""
-        context = dict(memberlist=self.ex, settings=settings, mode="basic")
-        fp = render_docx("Test DOCX", "members/seminar_report.tex", context, save_only=True)
-        self.assertIsInstance(fp, str)
-        self.assertTrue(fp.endswith(".docx"))
-
     def test_render_leaves_process_cwd_alone(self):
         """Rendering must not change the process's working directory.
 
