@@ -360,6 +360,30 @@ working; ``frontend_base_url`` switches those links over when the time comes.
 And the old interface remains the one users are sent to, so nothing depends on
 the pilot being up.
 
+Error reports
+=============
+
+Errors can be mailed to the addresses in ``admins`` of the ``[section]`` table:
+
+.. code-block:: toml
+
+   [logging]
+   email_admins = true
+   # Optional: how long the worker waits before mailing the same error again, in seconds.
+   error_mail_interval = 600
+
+This covers errors in requests, as Django reports them, and errors in the ``celery`` worker, where
+for example mails are sent:
+
+- a task that fails is reported once it has no retries left, with its name, its traceback and its
+  arguments. Of the arguments only numbers are shown, anything else only by its type, so that
+  recipients and texts of mails stay out of the report.
+- an error a task logs without failing is reported as well, unless the task will still be retried.
+
+The worker sends these mails directly over SMTP rather than through its own queue, and the same
+error at most once per ``error_mail_interval`` and worker process, so that a broken mail setup or
+a mailing failing for each of its recipients does not flood the admins.
+
 Local configuration
 ===================
 

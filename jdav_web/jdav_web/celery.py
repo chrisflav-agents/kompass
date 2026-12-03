@@ -2,6 +2,9 @@ import os
 
 from celery import Celery
 
+# Connects the receivers that mail the admins about errors in tasks.
+from . import task_errors  # noqa: F401
+
 # set the default Django settings module for the 'celery' program.
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "jdav_web.settings")
 
