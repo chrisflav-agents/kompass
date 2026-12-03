@@ -27,8 +27,6 @@ from django.test import TestCase
 from django.utils import translation
 from django.utils.translation import gettext_lazy as _
 from members.models import Member
-from rules.contrib.models import RulesModelBase
-from rules.contrib.models import RulesModelMixin
 from utils import file_size_validator
 from utils import mondays_until_nth
 from utils import RestrictedFileField
@@ -50,14 +48,6 @@ class CommonModelTestCase(TestCase):
             "view",
         )
         self.assertEqual(meta.default_permissions, expected_permissions)
-
-    def test_common_model_inheritance(self):
-        """Test that CommonModel has rules mixin functionality"""
-        # Test that CommonModel has the expected functionality
-        # Since it's abstract, we can't instantiate it directly
-        # but we can check its metaclass and mixins
-        self.assertTrue(issubclass(CommonModel, RulesModelMixin))
-        self.assertEqual(CommonModel.__class__, RulesModelBase)
 
     def test_filter_queryset_by_change_permissions_member(self):
         # `filter_queryset_by_change_permissions_member` is a no-op

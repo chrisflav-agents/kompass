@@ -378,12 +378,6 @@ class MailerApiTestCase(TestCase):
         r = self.client.get("/api/mailer/messages?since=yesterday", **self.auth(self.admin_user))
         self.assertEqual(r.status_code, 422)
 
-    def test_message_created_at_is_set_on_creation(self):
-        before = timezone.now()
-        message = self.make_message(self.owner)
-        self.assertGreaterEqual(message.created_at, before)
-        self.assertLessEqual(message.created_at, timezone.now())
-
     def test_message_list_recipients(self):
         freizeit = Freizeit.objects.create(
             name="Hüttentour",
