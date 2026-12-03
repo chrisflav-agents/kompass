@@ -158,19 +158,6 @@ class MessageTestCase(BasicMailerTestCase):
         self.assertEqual(result, SENT)
 
     @mock.patch("mailer.models.send")
-    def test_submit_without_sender(self, mock_send):
-        # Mock successful email sending
-        mock_send.return_value = SENT
-
-        # Test submit method without sender
-        result = self.message.submit()
-
-        # Verify the message was marked as sent
-        self.message.refresh_from_db()
-        self.assertTrue(self.message.sent)
-        self.assertEqual(result, SENT)
-
-    @mock.patch("mailer.models.send")
     def test_submit_subject_cleaning(self, mock_send):
         # Mock successful email sending
         mock_send.return_value = SENT

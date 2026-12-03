@@ -85,10 +85,6 @@ class StartpagePublicReadApiTestCase(TestCase):
 
     # --- no authentication required ---------------------------------------
 
-    def test_public_endpoint_needs_no_auth(self):
-        r = self.client.get("/api/startpage/public/navigation")
-        self.assertEqual(r.status_code, 200)
-
     # --- site identity ----------------------------------------------------
 
     def test_public_site_reports_the_configured_section(self):

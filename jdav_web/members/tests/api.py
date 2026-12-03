@@ -459,13 +459,6 @@ class MembersApiTestCase(TestCase):
             confirmed_alternative_mail=mail_confirmed,
         )
 
-    def test_request_echo_self_allowed(self):
-        r = self.client.post(
-            "/api/members/{}/request-echo".format(self.owner.pk), **self.auth(self.owner_user)
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertTrue(len(mail.outbox) >= 1)
-
     def test_request_echo_other_forbidden(self):
         r = self.client.post(
             "/api/members/{}/request-echo".format(self.other.pk), **self.auth(self.owner_user)

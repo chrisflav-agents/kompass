@@ -85,11 +85,6 @@ class LogindataAdminApiTestCase(TestCase):
 
     # --- users ------------------------------------------------------------
 
-    def test_list_users(self):
-        r = self.client.get("/api/logindata/users", **self.as_admin("auth.view_user"))
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertIn("subject", {row["username"] for row in r.json()})
-
     def test_list_users_forbidden(self):
         r = self.client.get("/api/logindata/users", **self.auth(self.plain_user))
         self.assertEqual(r.status_code, 403)

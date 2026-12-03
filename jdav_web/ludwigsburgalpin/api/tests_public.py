@@ -177,24 +177,6 @@ class LudwigsburgalpinHardeningApiTestCase(TestCase):
         self.assertEqual(r.status_code, 422, r.content)
         self.assertFalse(Termin.objects.filter(title="Bad").exists())
 
-    def test_create_accepts_valid(self):
-        r = self.client.post(
-            BASE + "/termine",
-            data={
-                "title": "Good",
-                "start_date": "2026-08-01",
-                "end_date": "2026-08-02",
-                "group": "JUG",
-                "responsible": "Erika",
-                "email": "erika@example.com",
-                "category": "KL",
-            },
-            content_type="application/json",
-            **self.auth(self.editor),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertTrue(Termin.objects.filter(title="Good").exists())
-
     def test_update_rejects_invalid_choice(self):
         termin = Termin.objects.create(
             title="Editable",

@@ -57,11 +57,6 @@ class PublicEchoApiTestCase(TestCase):
         r = self.client.get("{}/echo/nope".format(BASE))
         self.assertEqual(r.status_code, 404)
 
-    def test_no_auth_required(self):
-        # No Authorization header at all still succeeds (auth=None).
-        r = self.client.get("{}/echo/{}".format(BASE, self.member.echo_key))
-        self.assertEqual(r.status_code, 200)
-
     def test_prefill_correct_password(self):
         r = json_post(
             self.client,

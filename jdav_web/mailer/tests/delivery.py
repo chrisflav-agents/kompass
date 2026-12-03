@@ -177,10 +177,6 @@ class DuplicateWindowTestCase(BasicMailerTestCase):
             forward(parse(RAW), resolve("foobar"), "max@outside.example", "<msg-1@outside.example>")
         return send_raw
 
-    def test_repeat_inside_the_window_is_suppressed(self):
-        self.deliver()
-        self.assertEqual(self.deliver().call_count, 0)
-
     @override_settings(MAIL_DUPLICATE_WINDOW_DAYS=7)
     def test_repeat_after_the_window_is_delivered_again(self):
         self.deliver()

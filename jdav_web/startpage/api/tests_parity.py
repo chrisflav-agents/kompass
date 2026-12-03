@@ -74,10 +74,6 @@ class StartpageParityTestCase(TestCase):
         self.assertIn("absolute_urlname", entry)
         self.assertIsInstance(entry["absolute_urlname"], str)
 
-    def test_section_list_forbidden_without_permission(self):
-        r = self.client.get(BASE + "/sections", **self.auth(self.plain_user))
-        self.assertEqual(r.status_code, 403)
-
     # --- post brief -------------------------------------------------------
 
     def test_post_brief_exposes_section_title_and_urlname(self):

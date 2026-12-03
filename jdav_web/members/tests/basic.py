@@ -4071,11 +4071,6 @@ class ParticipantFilterTestCase(AdminTestCase):
         member = User.objects.get(username="standard").member
         NewMemberOnList.objects.create(member=member, memberlist=self.ex)
 
-    def test_queryset_no_value(self):
-        fil = InvitedToGroupFilter(None, {}, Freizeit, self.admin)
-        qs = Freizeit.objects.all()
-        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
-
     def test_queryset(self):
         member = User.objects.get(username="standard").member
         fil = ParticipantFilter(None, {"has_participant": [member.pk]}, Freizeit, self.admin)

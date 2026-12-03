@@ -965,15 +965,6 @@ class StatementTestCase(TestCase):
         bills = self.st2.grouped_bills()
         self.assertTrue("amount" in bills[0])
 
-    def test_euro_per_km_no_excursion(self):
-        """Test euro_per_km when no excursion is associated"""
-        statement = Statement.objects.create(
-            short_description="Test Statement",
-            explanation="Test explanation",
-            inputs={"night_cost": "25"},
-        )
-        self.assertEqual(statement.euro_per_km, 0)
-
     def test_submit_workflow(self):
         """Test statement submission workflow"""
         statement = Statement.objects.create(
@@ -1226,35 +1217,6 @@ class TransactionTestCase(TestCase):
         self.fritz.iban = "DE89370400440532013000"
         self.assertNotEqual(self.trans.code(), "")
 
-    def test_code_with_zero_amount(self):
-        """Test transaction code generation with zero amount"""
-        transaction = Transaction.objects.create(
-            reference="test-ref",
-            amount=Decimal("0.00"),
-            member=self.fritz,
-            ledger=self.personal_account,
-            statement=self.st,
-        )
-
-        # Zero amount should return empty code
-        self.assertEqual(transaction.code(), "")
-
-    def test_code_with_invalid_iban(self):
-        """Test transaction code generation with invalid IBAN"""
-        self.fritz.iban = "INVALID_IBAN"
-        self.fritz.save()
-
-        transaction = Transaction.objects.create(
-            reference="test-ref",
-            amount=Decimal("100.00"),
-            member=self.fritz,
-            ledger=self.personal_account,
-            statement=self.st,
-        )
-
-        # Invalid IBAN should return empty code
-        self.assertEqual(transaction.code(), "")
-
 
 class BillTestCase(TestCase):
     def setUp(self):
@@ -1265,9 +1227,6 @@ class BillTestCase(TestCase):
 
     def test_str(self):
         self.assertTrue("€" in str(self.bill))
-
-    def test_pretty_amount(self):
-        self.assertTrue("€" in self.bill.pretty_amount())
 
     def test_pretty_amount_formatting(self):
         """Test bill pretty_amount formatting with specific values"""

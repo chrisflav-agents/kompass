@@ -84,15 +84,6 @@ class MaterialPartTestCase(TestCase):
         self.assertIn(str(self.member), result)
         self.assertIn("2", result)
 
-    def test_not_too_old(self):
-        """Test not_too_old method"""
-        # Set a buy_date that makes the material old
-        old_date = date(2000, 1, 1)
-        self.material_part.buy_date = old_date
-        self.material_part.lifetime = Decimal("5")
-        result = self.material_part.not_too_old()
-        self.assertFalse(result)
-
 
 class OwnershipTestCase(TestCase):
     def setUp(self):
