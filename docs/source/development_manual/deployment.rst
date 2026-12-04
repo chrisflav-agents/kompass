@@ -206,8 +206,74 @@ We assume that all instructions are executed as ``root`` or with ``sudo``.
    as above, there should be no need to change anything in the ``[database]`` section.
 
    .. note::
+      ``conn_max_age`` (default ``60``) is how many seconds a database connection is kept
+      open and reused across requests; ``0`` opens a new one for every request.
+      ``conn_health_checks`` (default ``true``) makes Django check a reused connection before
+      a request uses it and reconnect if the server dropped it. Django holds one connection
+      per thread: each uwsgi worker thread and each celery worker process keeps one open,
+      about two dozen in a default deployment, far below MariaDB's default
+      ``max_connections`` of 151. With ``0``, idle threads hold no connection at all.
+
+   .. note::
+      Instead of MySQL/MariaDB, Kompass can use a PostgreSQL database. Create the user and the
+      database there, then set ``engine`` in the ``[database]`` section:
+
+      .. code-block:: toml
+
+         [database]
+         engine = 'django.db.backends.postgresql'
+         host = 'host'
+         port = 5432
+         database = 'kompass'
+         user = 'kompass'
+         password = 'kompass-db-user-password'
+
+      ``port`` defaults to ``3306`` for MySQL and ``5432`` for PostgreSQL, so it can be left out.
+      The default ``engine`` is ``django.db.backends.mysql``. Further options for the database
+      driver go in a ``[database.options]`` table, which is passed on as it is and therefore
+      depends on the engine, e.g. ``sslmode = 'require'`` for PostgreSQL or
+      ``charset = 'utf8mb4'`` for MySQL.
+
+   .. note::
       We recommend to initialize a ``git`` repository in the ``config`` folder to version control any changes
       to the local configuration.
+
+   .. note::
+      To keep passwords and keys out of the ``config`` folder (and thus out of version control),
+      put them in a separate TOML file and point ``KOMPASS_SECRETS_FILE`` at it. Its tables are merged
+      over ``settings.toml`` key by key, so it only needs the values it overrides:
+
+      .. code-block:: toml
+
+         [django]
+         secret_key = '...'
+
+         [database]
+         password = '...'
+
+         [mail]
+         password = '...'
+
+      The same goes for ``[oidc] rp_client_secret`` and ``[oauth] oidc_rsa_private_key``. A relative
+      path is taken relative to ``KOMPASS_CONFIG_DIR_PATH``. Unlike ``settings.toml``, a secrets file
+      that is configured but missing stops Kompass from starting, rather than letting it run with
+      the default secret key. With docker secrets, add to every kompass service in
+      ``docker-compose.yaml`` (the ``x-kompass`` block covers all of them):
+
+      .. code-block:: yaml
+
+         x-kompass:
+             &kompass
+             environment:
+               - DJANGO_SETTINGS_MODULE=jdav_web.settings
+               - KOMPASS_CONFIG_DIR_PATH=/app/config/
+               - KOMPASS_SECRETS_FILE=/run/secrets/kompass_secrets
+             secrets:
+               - kompass_secrets
+
+         secrets:
+           kompass_secrets:
+             file: ./secrets.toml
 
 6. Run the container in background mode: If everything is working, you can cancel the
    ``docker compose up --build`` command from above and run
@@ -232,6 +298,87 @@ We assume that all instructions are executed as ``root`` or with ``sudo``.
    in the ``settings.toml`` accordingly with the created user name and password.
    The ``host = 'host'`` setting is correct in this case and points to the underlying host.
 
+   That covers sending. Receiving is handled by the ``lmtp`` service, which the mailserver
+   delivers incoming mail to over LMTP; it decides who each message goes to and forwards it.
+   The mailserver itself holds no forwarding rules. See
+   :ref:`development_manual/mail_routing` for what has to be configured on both sides and
+   how to verify it.
+
+
+Trying the new frontend on a second domain
+==========================================
+
+The new TypeScript frontend ships as its own image and its own service, ``spa``,
+which publishes port ``3001`` on localhost. The Django site keeps port ``3000``
+and its nginx configuration untouched, so this can be switched on without
+disturbing what users are working in today. Point a second domain's TLS proxy at
+``127.0.0.1:3001`` and both are live side by side: the old interface on the main
+domain, the new one on the second.
+
+The ``spa`` container serves the frontend's static files and proxies ``/api/``,
+``/o/``, ``/accounts/`` and ``/media/`` through to Django, so everything runs on
+one origin. That is what keeps the setup simple — there is no CORS to configure
+and no cross-site cookie to get right.
+
+It proxies to ``spa_master``, a **second uwsgi** running the same application
+image, not to the one serving the existing site. That separation is the point:
+a single visitor on the pilot opens several API requests per page, and sharing
+the two workers the live site runs on would let them queue in front of real
+users until nginx starts answering with the downtime page.
+
+.. note::
+
+   The first deploy that includes this file also pulls
+   ``ghcr.io/…/kompass-spa``. A newly published GHCR package is private until
+   it is made visible and linked to the repository; until then
+   ``docker compose up -d`` fails on that pull and the app and nginx updates in
+   the same command do not land either. Make the package public before the
+   first deploy.
+
+1. **Register the frontend with the OAuth2 provider.** The frontend signs in
+   with Authorization Code + PKCE, which needs an application whose redirect URI
+   matches the domain it is served from:
+
+   .. code-block::
+
+      docker compose exec master python jdav_web/manage.py ensure_frontend_oauth_app \
+          --redirect-uri https://neu.jdav-town.de/callback
+
+   The command is idempotent — run it again to add another domain. If the
+   frontend image was built with a different ``VITE_OAUTH_CLIENT_ID``, pass the
+   same value as ``--client-id``.
+
+2. **Let Django answer for the second domain.** In ``settings.toml``:
+
+   .. code-block::
+
+      [django]
+      allowed_hosts = ['jdav-town.de', 'neu.jdav-town.de']
+      csrf_trusted_origins = ['https://neu.jdav-town.de']
+      trust_forwarded_proto_hosts = ['neu.jdav-town.de']
+
+   ``csrf_trusted_origins`` is needed because the sign-in form is served under a
+   domain Django would not otherwise recognise.
+   ``trust_forwarded_proto_hosts`` makes Django believe the
+   ``X-Forwarded-Proto`` header from the reverse proxy; without it Django sees
+   plain HTTP behind the TLS termination and rejects the ``https://`` origin of
+   that same form.
+
+   List the new domain only. The setting is per host on purpose: Django's
+   ``SECURE_PROXY_SSL_HEADER`` would apply to every domain this one process
+   serves, and turning it on for the domain that has always run without it also
+   turns on stricter CSRF ``Referer`` checking there — which can start refusing
+   POSTs that used to be accepted. Only list hosts that cannot reach the
+   container except through the TLS proxy.
+
+3. **Point the second domain at port 3001**, the same way the main domain is
+   pointed at ``3000`` — including a certificate for it.
+
+Two things stay deliberately unchanged while the pilot runs. Notification mails
+still link into the old interface, since that is where everyone is still
+working; ``frontend_base_url`` switches those links over when the time comes.
+And the old interface remains the one users are sent to, so nothing depends on
+the pilot being up.
 
 Local configuration
 ===================
@@ -273,6 +420,45 @@ or texts used in automatically generated emails. Here we will explain how to con
   - ``templates/startpage/impressum_content``: impressum page
   - ``templates/startpage/faq_content``: group registration FAQ
   - ``templates/startpage/group_introduction``: introductory text placed above the group listing
+
+- Finance rules: How the section settles a statement — what an allowance is, who gets it, what the
+  participants contribute, who has to sign — is a Python package in the config directory, named
+  from the ``settings.toml``:
+
+  .. code-block:: toml
+
+     [finance]
+     ruleset = "rules"   # a package directory under KOMPASS_CONFIG_DIR_PATH
+
+  ``manage.py importruleset`` runs when the ``master`` container starts — the only one of the five
+  containers whose entrypoint imports — so a rule change needs neither a Kompass release nor a
+  rebuild. A package that fails its checks or its cases is stored as a draft,
+  the previous version stays active, the command says so loudly and the container keeps serving.
+
+  ``deploy/config-template/`` in this repository is the directory to copy, and
+  :ref:`development_manual/finance_rules` is the reference for writing the rules themselves.
+
+  .. warning::
+     With ``[finance] ruleset`` unset, the **reference Heidelberg ruleset** that ships in the image
+     applies. For any section that is not Heidelberg that is the wrong answer, and a silent one:
+     the statements resolve, the books add up, and the figures are somebody else's. A section that
+     deploys without a ruleset settles its statements under Heidelberg's rules.
+
+Forwarding addresses and usernames
+==================================
+
+Mail to ``<name>@<domain>`` reaches either a forwarding address or the login with that
+username, compared without regard to case. Kompass refuses a forwarding address named like an
+existing login and a login named like an existing forwarding address. Installations from before
+that check may still hold such a pair, and there only the forwarding address receives the mail.
+To list them:
+
+.. code-block:: bash
+
+   docker compose exec master python jdav_web/manage.py check_address_collisions
+
+The command changes nothing and exits with an error while any pair remains. Rename one side of
+each pair it reports.
 
 .. rubric:: Footnotes
 

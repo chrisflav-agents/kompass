@@ -1,5 +1,6 @@
 import math
 from datetime import datetime
+from datetime import UTC
 
 from contrib.media import media_path
 from contrib.models import CommonModel
@@ -9,18 +10,14 @@ from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.core.validators import MinValueValidator
 from django.db import models
-from django.db.models import Case
 from django.db.models import Q
-from django.db.models import Sum
-from django.db.models import Value
-from django.db.models import When
-from django.db.models.functions import Cast
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from mailer.mailutils import prepend_base_url
 from mailer.mailutils import send as send_mail
-from members.pdf import render_tex
+from mailer.mailutils import SENT
+from members.pdf import generate_crisis_intervention_list_pdf
 from members.rules import is_leader
 from utils import coming_midnight
 from utils import cvt_to_decimal
@@ -41,7 +38,13 @@ class Freizeit(CommonModel):
 
     name = models.CharField(verbose_name=_("Activity"), default="", max_length=50)
     place = models.CharField(verbose_name=_("Place"), default="", max_length=50)
-    postcode = models.CharField(verbose_name=_("Postcode"), default="", max_length=30)
+    postcode = models.CharField(
+        verbose_name=_("Postcode"),
+        default="",
+        max_length=30,
+        blank=True,
+        help_text=_("only relevant for a LJP application"),
+    )
     destination = models.CharField(
         verbose_name=_("Destination (optional)"),
         default="",
@@ -80,7 +83,12 @@ class Freizeit(CommonModel):
         verbose_name=_("Means of transportation"),
     )
     kilometers_traveled = models.IntegerField(
-        verbose_name=_("Kilometers traveled"), validators=[MinValueValidator(0)]
+        verbose_name=_("Kilometers traveled"),
+        validators=[MinValueValidator(0)],
+        default=0,
+        help_text=_(
+            "The total kilometers traveled (away and back) during this excursion. This is relevant for the section subsidies."
+        ),
     )
     activity = models.ManyToManyField(ActivityCategory, default=None, verbose_name=_("Categories"))
     difficulty_choices = [(1, _("easy")), (2, _("medium")), (3, _("hard"))]
@@ -191,45 +199,40 @@ class Freizeit(CommonModel):
     @property
     def total_intervention_hours(self):
         if hasattr(self, "ljpproposal"):
-            return sum([i.duration for i in self.ljpproposal.intervention_set.all()])
+            # an intervention without a duration counts as 0 hours
+            return sum([i.duration or 0 for i in self.ljpproposal.intervention_set.all()])
         else:
             return 0
 
     @property
     def total_seminar_days(self):
         """calculate seminar days based on intervention hours in every day"""
-        # TODO: add tests for this
-        if hasattr(self, "ljpproposal"):
-            hours_per_day = self.seminar_time_per_day
-            # Calculate the total number of seminar days
-            # Each day is counted as 1 if total_duration is >= 5 hours, as 0.5 if total_duration is >= 2.5
-            # otherwise 0
-            sum_days = sum([h["sum_days"] for h in hours_per_day])
-
-            return sum_days
-        else:
-            return 0
+        return sum([h["sum_days"] for h in self.seminar_time_per_day])
 
     @property
     def seminar_time_per_day(self):
-        if hasattr(self, "ljpproposal"):
-            return (
-                self.ljpproposal.intervention_set.annotate(
-                    day=Cast("date_start", output_field=models.DateField())
-                )  # Force it to date
-                .values("day")  # Group by day
-                .annotate(total_duration=Sum("duration"))  # Sum durations for each day
-                .annotate(
-                    sum_days=Case(
-                        When(total_duration__gte=5.0, then=Value(1.0)),
-                        When(total_duration__gte=2.5, then=Value(0.5)),
-                        default=Value(0.0),
-                    )
-                )
-                .order_by("day")  # Sort results by date
-            )
-        else:
+        """The intervention hours per day, and the seminar days each day counts as.
+
+        A day counts as 1 seminar day with at least 5 hours of interventions, as
+        0.5 with at least 2.5 hours, otherwise as 0. Computed from
+        ``intervention_set.all()``, so a prefetched list (the statement list
+        prefetches it for the LJP contributions) costs no query.
+        """
+        if not hasattr(self, "ljpproposal"):
             return []
+        hours = {}
+        for intervention in self.ljpproposal.intervention_set.all():
+            # the calendar day of the stored UTC time, as the database cast had it
+            day = intervention.date_start.astimezone(UTC).date()
+            hours[day] = hours.get(day, 0) + (intervention.duration or 0)
+        return [
+            {
+                "day": day,
+                "total_duration": total,
+                "sum_days": 1.0 if total >= 5 else 0.5 if total >= 2.5 else 0.0,
+            }
+            for day, total in sorted(hours.items())
+        ]
 
     @property
     def ljp_duration(self):
@@ -240,10 +243,14 @@ class Freizeit(CommonModel):
     def staff_count(self):
         return self.jugendleiter.count()
 
+    # The helpers below read both relations with ``.all()``, which reuses a
+    # prefetched list (the statement list prefetches them for its totals).
+    # ``.distinct()`` never deduplicated anything here: the rows have distinct
+    # pks even when a member is on the list twice; the ``set()`` does that.
     @property
     def staff_on_memberlist(self):
-        ps = set(map(lambda x: x.member, self.membersonlist.distinct()))
-        jls = set(self.jugendleiter.distinct())
+        ps = set(map(lambda x: x.member, self.membersonlist.all()))
+        jls = set(self.jugendleiter.all())
         return ps.intersection(jls)
 
     @property
@@ -256,8 +263,8 @@ class Freizeit(CommonModel):
 
     @property
     def participants(self):
-        ps = set(map(lambda x: x.member, self.membersonlist.distinct()))
-        jls = set(self.jugendleiter.distinct())
+        ps = set(map(lambda x: x.member, self.membersonlist.all()))
+        jls = set(self.jugendleiter.all())
         return list(ps - jls)
 
     @property
@@ -293,15 +300,21 @@ class Freizeit(CommonModel):
         This is the theoretic value, ignoring the cutoff at 5 participants.
         """
         # participants (possibly including youth leaders)
-        ps = {x.member for x in self.membersonlist.distinct()}
+        ps = {x.member for x in self.membersonlist.all()}
         # youth leaders
-        jls = set(self.jugendleiter.distinct())
+        jls = set(self.jugendleiter.all())
         # non-youth leader participants
         ps_only = ps - jls
-        # participants of the correct age
-        ps_correct_age = {
-            m for m in ps_only if m.age_at(self.date) >= 6 and m.age_at(self.date) < 27
-        }
+        # participants of the correct age (age does not matter for excursions with goal qualification)
+        if (
+            hasattr(self, "ljpproposal")
+            and self.ljpproposal.goal == self.ljpproposal.LJP_QUALIFICATION
+        ):
+            ps_correct_age = ps_only
+        else:
+            ps_correct_age = {
+                m for m in ps_only if m.age_at(self.date) >= 6 and m.age_at(self.date) < 27
+            }
         # m = the official non-youth-leader participant count
         # and, assuming there exist enough participants, unrounded m satisfies the equation
         # len(ps_correct_age) + 1/5 * m = m
@@ -318,9 +331,9 @@ class Freizeit(CommonModel):
         than 5, this is zero, otherwise it is `theoretic_ljp_participant_count`.
         """
         # participants (possibly including youth leaders)
-        ps = {x.member for x in self.membersonlist.distinct()}
+        ps = {x.member for x in self.membersonlist.all()}
         # youth leaders
-        jls = set(self.jugendleiter.distinct())
+        jls = set(self.jugendleiter.all())
         if len(ps.union(jls)) < 5:
             return 0
         return self.theoretic_ljp_participant_count
@@ -412,8 +425,8 @@ class Freizeit(CommonModel):
         return (people, sks)
 
     def sjr_application_numbers(self):
-        members = set(map(lambda x: x.member, self.membersonlist.distinct()))
-        jls = set(self.jugendleiter.distinct())
+        members = set(map(lambda x: x.member, self.membersonlist.all()))
+        jls = set(self.jugendleiter.all())
         participants = members - jls
         b27_local = len(
             [m for m in participants if m.age_at(self.date) <= 27 and settings.SEKTION in m.town]
@@ -442,8 +455,8 @@ class Freizeit(CommonModel):
         }
 
     def sjr_application_fields(self):
-        members = set(map(lambda x: x.member, self.membersonlist.distinct()))
-        jls = set(self.jugendleiter.distinct())
+        members = set(map(lambda x: x.member, self.membersonlist.all()))
+        jls = set(self.jugendleiter.all())
         numbers = self.sjr_application_numbers()
         title = self.ljpproposal.title if hasattr(self, "ljpproposal") else self.name
         base = {
@@ -561,25 +574,45 @@ class Freizeit(CommonModel):
     def filter_queryset_by_change_permissions_member(cls, member, queryset):
         return Freizeit.filter_queryset_by_permissions(member, queryset)
 
+    def crisis_intervention_list_pdf(self, save_only=False):
+        """
+        Render the crisis intervention list PDF for this excursion.
+
+        Shared by the admin download button and the automatic nightly send so
+        both always render from the same context.
+        """
+        return generate_crisis_intervention_list_pdf(
+            name=self.name,
+            description=self.description,
+            code=self.code,
+            place=self.place,
+            destination=self.destination,
+            groups=self.groups.all(),
+            staff=self.jugendleiter.all(),
+            start_date=self.date,
+            end_date=self.end,
+            tour_type=self.get_tour_type_display(),
+            tour_approach=self.get_tour_approach_display(),
+            members=[mol.member for mol in self.membersonlist.all()],
+            filename_base=f"{self.code}_{self.name}",
+            save_only=save_only,
+        )
+
     def send_crisis_intervention_list(self, sending_time=None):
         """
         Send the crisis intervention list to the crisis invervention email, the
         responsible and the youth leaders of this excursion.
+
+        The excursion is only marked as sent once the mail has actually been
+        handed to the mail backend, so an undelivered list is raised to the
+        calling task instead of being recorded as sent.
         """
-        context = dict(memberlist=self, settings=settings)
-        start_date = timezone.localtime(self.date).strftime("%d.%m.%Y")
-        filename = render_tex(
-            f"{self.code}_{self.name}_Krisenliste",
-            "members/crisis_intervention_list.tex",
-            context,
-            date=self.date,
-            save_only=True,
-        )
+        filename = self.crisis_intervention_list_pdf(save_only=True)
         leaders = ", ".join([yl.name for yl in self.jugendleiter.all()])
         start_date = timezone.localtime(self.date).strftime("%d.%m.%Y")
         end_date = timezone.localtime(self.end).strftime("%d.%m.%Y")
         # create email with attachment
-        send_mail(
+        status = send_mail(
             _("Crisis intervention list for %(excursion)s from %(start)s to %(end)s")
             % {"excursion": self.name, "start": start_date, "end": end_date},
             settings.SEND_EXCURSION_CRISIS_LIST.format(
@@ -593,6 +626,10 @@ class Freizeit(CommonModel):
             cc=[settings.RESPONSIBLE_MAIL] + [yl.email for yl in self.jugendleiter.all()],
             attachments=[media_path(filename)],
         )
+        if status != SENT:
+            raise RuntimeError(
+                f"Could not send the crisis intervention list for excursion {self.code}."
+            )
         self.crisis_intervention_list_sent = True
         self.save()
 

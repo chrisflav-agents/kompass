@@ -1,37 +1,18 @@
-{% extends "admin/base_site.html" %}
-{% load i18n admin_urls static %}
+{% extends "admin/extra_view.html" %}
+{% load i18n admin_urls %}
 {% load overview_extras %}
 
-{% block extrahead %}
-    {{ block.super }}
-    {{ media }}
-    <script src="{% static 'admin/js/cancel.js' %}" async></script>
-    <script type="text/javascript" src="{% static "admin/js/vendor/jquery/jquery.js" %}"></script>
-    <script type="text/javascript" src="{% static "admin/js/jquery.init.js" %}"></script>
-{% endblock %}
-
-{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} admin-view
-{% endblock %}
-
-{% block breadcrumbs %}
-<div class="breadcrumbs">
-<a href="{% url 'admin:index' %}">{% translate 'Home' %}</a>
-&rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
-&rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
-&rsaquo; <a href="{% url opts|admin_urlname:'change' statement.pk|admin_urlquote %}">{{ statement|truncatewords:"18" }}</a>
-&rsaquo; {% translate 'Overview' %}
-</div>
-{% endblock %}
+{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} admin-view{% endblock %}
 
 {% block content %}
 <h2>{% translate "Bills" %}</h2>
 
 <p>
 <table>
-    <th>
-        <td>{% trans "Amount" %}</td>
-        <td>{% trans "Covered by association" %}</td>
-    </th>
+    <tr>
+        <th>{% trans "Amount" %}</th>
+        <th>{% trans "Covered by association" %}</th>
+    </tr>
     {% for bill in statement.bill_set.all %}
         <tr>
             <td>
@@ -78,10 +59,10 @@
 <p>
 {% blocktrans %}The allowance of {{ allowance_per_yl }}€ per person should be paid to:{% endblocktrans %}
 <table>
-    <th>
-        <td>{% trans "IBAN valid" %}</td>
-    </th>
-    {% for member in statement.allowance_to.all %}
+    <tr>
+        <th>{% trans "IBAN valid" %}</th>
+    </tr>
+    {% for member in statement.allowance_to %}
     <tr>
         <td>{{ member.name }}</td>
         <td>{{ member.iban_valid|render_bool }}</td>
@@ -100,9 +81,9 @@
 <p>
 {% blocktrans %}The subsidies for night and transportation costs of {{ total_subsidies }}€ should be paid to:{% endblocktrans %}
 <table>
-    <th>
-        <td>{% trans "IBAN valid" %}</td>
-    </th>
+    <tr>
+        <th>{% trans "IBAN valid" %}</th>
+    </tr>
     <tr>
         <td>{{ statement.subsidy_to.name }}</td>
         <td>{{ statement.subsidy_to.iban_valid|render_bool }}</td>
@@ -125,13 +106,13 @@
 <h3>{% trans "LJP contributions" %}</h3>
 <p>
 {% blocktrans %} The youth leaders have documented interventions worth of {{ total_seminar_days }} seminar
-days for {{ participant_count }} eligible participants. Taking into account the maximum contribution quota
+days for {{ ljp_participant_count }} eligible participants. Taking into account the maximum contribution quota
 of 90% and possible taxes ({{ ljp_tax }}%), this results in a total of {{ paid_ljp_contributions }}€.
 Once their proposal was approved, the ljp contributions of should be paid to:{% endblocktrans %}
 <table>
-    <th>
-        <td>{% trans "IBAN valid" %}</td>
-    </th>
+    <tr>
+        <th>{% trans "IBAN valid" %}</th>
+    </tr>
     <tr>
         <td>{{ statement.ljp_to.name }}</td>
         <td>{{ statement.ljp_to.iban_valid|render_bool }}</td>
@@ -207,11 +188,11 @@ Once their proposal was approved, the ljp contributions of should be paid to:{% 
 {% blocktrans %}Currently the following transactions are planned.{% endblocktrans %}
 <p>
 <table>
-    <th>
-        <td>{% trans "Amount" %}</td>
-        <td>{% trans "Reference" %}</td>
-        <td>{% trans "Ledger" %}</td>
-    </th>
+    <tr>
+        <th>{% trans "Amount" %}</th>
+        <th>{% trans "Reference" %}</th>
+        <th>{% trans "Ledger" %}</th>
+    </tr>
     {% for transaction in statement.transaction_set.all %}
     <tr>
     <td>
@@ -254,11 +235,11 @@ Once their proposal was approved, the ljp contributions of should be paid to:{% 
 </p>
 <p>
 <table>
-    <th>
-        <td>{% trans "Currently receiving" %}</td>
-        <td>{% trans "Actual costs" %}</td>
-        <td>{% trans "Difference" %}</td>
-    </th>
+    <tr>
+        <th>{% trans "Currently receiving" %}</th>
+        <th>{% trans "Actual costs" %}</th>
+        <th>{% trans "Difference" %}</th>
+    </tr>
     {% for issue in transaction_issues %}
     <tr>
         <td>
@@ -280,6 +261,8 @@ Once their proposal was approved, the ljp contributions of should be paid to:{% 
 {% endif %}
 
 {% endif %}
+
+{% include "admin/_statement_signatures.html" %}
 
 <form action="" method="post">
     {% csrf_token %}
