@@ -8,6 +8,164 @@ By default, Kompass uses Django's builtin authentication backend for logging int
 the admin pages. For integrating third-party services, Kompass can both authenticate
 against a third-party service or provide authentication for third-party services.
 
+The new frontend signs in differently: it sends the browser to the OAuth2
+provider mounted at ``/o/`` using Authorization Code + PKCE, and then calls the
+REST API with the bearer token it gets back. The password is typed on a page
+Django serves — the frontend never sees it. Where OIDC is configured that page
+is the provider's; otherwise it is Django's own form at ``/accounts/login/``,
+which is mounted outside the language prefixes so it stays reachable on whatever
+domain the frontend is served from. See
+:ref:`development_manual/deployment` for registering the application.
+
+Two-factor authentication
+-------------------------
+
+Where Kompass checks passwords itself (OIDC is off), every user can add second
+factors from the frontend: authenticator apps (TOTP), WebAuthn security keys and
+passkeys, and ten one-time recovery codes. It is optional unless it is made
+mandatory (see :ref:`below <development_manual/authentication/mandatory>`).
+
+A user with a second factor who gives the right password at ``/accounts/login/``
+is not logged in yet. The session only notes the account, the password hash's
+fingerprint and a five-minute deadline, and ``/accounts/login/two-factor/``
+calls ``login()`` once a factor checks out. ``/o/authorize/`` therefore never
+sees a half-authenticated session. A passkey (a discoverable credential created
+with user verification) also logs in on its own from the login page's "Mit
+Sicherheitsschlüssel anmelden" button. The admin's own login form under
+``/kompass`` is replaced by a redirect to ``/accounts/login/``, and the OAuth2
+*password* grant is refused for accounts with a second factor, so neither is a
+way around it.
+
+Attempts are counted per account before they are checked: every five of them
+without a successful second factor lock the second step, first for fifteen
+minutes, then twice as long each further time, up to a day. Attempts to confirm
+the frontend's 2FA settings count too. The first lock is mailed to the user, once
+until a second factor succeeds again. Adding the first factor revokes the
+account's other OAuth2 tokens (not the session doing it, nor personal access
+tokens): a token obtained with the password alone does not outlive it.
+
+The frontend's 2FA settings first confirm who is signed in
+(``POST /api/logindata/two-factor/confirm``): with a second factor where the
+account has one, with the password where it has none. That elevates the access
+token it was made with, and only it, for ten minutes; every endpoint that shows
+or changes factors requires the elevation.
+
+TOTP secrets are stored encrypted with a key derived from ``SECRET_KEY``. When
+rotating it, keep the old key in Django's ``SECRET_KEY_FALLBACKS``, or every
+authenticator app has to be set up again; Kompass logs an error for each app it
+can no longer decrypt, and does not count those logins against the user.
+Recovery codes are stored hashed. Personal access tokens are unaffected: they
+are created after signing in.
+
+An account's factors can be removed by anyone with ``auth.change_user`` (a
+superuser's only by a superuser) from the user's page in the frontend. Each such
+reset is logged as a warning by ``logindata.api.admin_router``. The user is
+mailed when a factor is added, removed or reset. The mails' texts can be
+changed in ``texts.toml`` as ``two_factor_locked``, ``two_factor_added`` (with
+``{factor}``, ``{time}`` and ``{tokens}``, the note on revoked personal access
+tokens), ``two_factor_removed`` (with ``{factor}``) and ``two_factor_reset``,
+each with ``{name}``.
+
+.. _development_manual/authentication/mandatory:
+
+Mandatory second factor
+^^^^^^^^^^^^^^^^^^^^^^^
+
+A second factor can be made mandatory for every account, per permission group
+("Rechtegruppe") and per account. Groups and accounts each have one of
+"inherit" (the default), "required" and "not required", set on their pages in
+the frontend's administration or in the classic admin. Whether a factor is
+mandatory for an account (``logindata.two_factor.mandatory_for``) is decided in
+this order:
+
+1. the account's own "required" or "not required";
+2. otherwise "required" if any of its groups requires it;
+3. otherwise "not required" if any of its groups says so (and none requires it);
+4. otherwise ``[two_factor] required`` from ``settings.toml``.
+
+Making a factor mandatory is open to anyone who may change the account
+(``auth.change_user``) or group (``auth.change_group``). Exempting one, by a
+weaker setting or by a change of groups that leaves an account exempt, follows
+the rule for resetting its factors: a non-superuser cannot exempt a superuser,
+an account with rights they lack (also through its member record), or their own
+account, nor a group that holds permissions they lack or has such a member.
+The same applies to deleting a group that requires a second factor.
+
+An account that must have a second factor and has none yet is not logged in by
+its password. ``/accounts/login/two-factor/setup/`` asks it to set up an
+authenticator app or a security key first, under the same rules as the second
+step (no session, a fifteen-minute deadline, attempts counted towards the
+lockout, the password hash's fingerprint), shows the recovery codes and only
+then calls ``login()``. Since anyone who knows the password can do this, the
+user is mailed about the new factor, as for any factor added. The account's
+other OAuth2 tokens and its personal access tokens from before are revoked. A
+passkey still signs in on its own. Until the account
+has a factor, the OAuth2 password grant refuses it and the API answers its
+access tokens, personal ones included, with 403 ("Für dein Konto ist die
+Zwei-Faktor-Authentifizierung vorgeschrieben…"); signing out still works, and
+signing in again leads to the setup. Its last factor cannot be removed in the
+frontend. An administrator's reset is allowed; the account then sets up a new
+factor at its next login. A browser session opened before the duty (or before
+the reset) is ended by ``logindata.middleware.TwoFactorSetupMiddleware`` at
+its next page, including ``/o/authorize/`` and protected media, which sends it
+to the login.
+
+Where OIDC is enabled, the identity provider is responsible for second factors:
+nothing is mandatory in Kompass, and none of the above applies.
+
+Configuration
+^^^^^^^^^^^^^
+
+WebAuthn ties a security key to a *relying party ID*, a domain, and accepts it
+only on the listed origins. Each origin must be that domain or a subdomain of
+it. The defaults usually fit:
+
+.. code-block:: toml
+
+    [two_factor]
+    # Default: the host part of [django] host.
+    webauthn_rp_id = 'jdav-town.de'
+    # Default: "<protocol>://<host>", [django] frontend_base_url and
+    # [django] csrf_trusted_origins, i.e. every origin serving /accounts/login/.
+    webauthn_origins = ['https://jdav-town.de', 'https://neu.jdav-town.de']
+    # The name a browser shows when creating a key, and the issuer in
+    # authenticator apps. Default: "Kompass".
+    webauthn_rp_name = 'Kompass JDAV Town'
+    # Whether a second factor is mandatory for every account whose groups
+    # and own setting do not say otherwise. Ignored where OIDC is enabled.
+    # Default: false.
+    required = true
+
+In the production setup the frontend and ``/accounts/`` share one origin, so a
+key registered in the frontend's settings works on its login page. If the
+frontend runs on a subdomain of ``host`` (``neu.jdav-town.de`` next to
+``jdav-town.de``), the default relying party ID covers both. If it runs on an
+unrelated domain, set ``webauthn_rp_id`` to the frontend's domain: keys then
+only work there, and the old interface's login falls back to the other factors.
+
+Changing ``webauthn_rp_id`` later invalidates every registered security key.
+
+A browser only uses security keys on a page whose host is the relying party ID
+or a subdomain of it. Elsewhere it refuses with a ``SecurityError`` before any
+key is asked. The relying party ID defaults to ``[django] host``, but the
+default origins also contain ``frontend_base_url`` and
+``csrf_trusted_origins``. So a login page on a domain that proxies
+``/accounts/`` and is no subdomain of ``host`` is listed as an origin, yet every
+key fails there. ``manage.py check`` warns about such origins
+(``logindata.W001``). Each request for WebAuthn options also checks the page it
+comes from, by its ``Origin`` header. Once per process and origin,
+``logindata.two_factor`` logs a warning when that page lies outside the relying
+party ID or is missing from ``webauthn_origins``. Neither check changes what is
+accepted.
+
+When a key fails, the login pages say why: the options request failed (with
+its HTTP status), the browser cancelled or timed out (``NotAllowedError``), the
+page lies outside the relying party ID (``SecurityError``, with the page's host
+and the relying party ID), the key is already registered
+(``InvalidStateError``), the browser or key lacks a feature
+(``NotSupportedError``), or the browser has no WebAuthn at all. Any other error
+is shown by its name. The browser console logs the full error.
+
 Using Kompass as an OAuth2 Provider
 -----------------------------------
 

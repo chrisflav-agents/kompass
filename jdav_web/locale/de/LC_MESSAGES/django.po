@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-12-07 09:35+0100\n"
+"POT-Creation-Date: 2026-12-05 20:47+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -29,6 +29,19 @@ msgstr "Unzureichende Berechtigungen"
 msgid "You are not allowed to view %(name)s."
 msgstr "Du hast nicht die notwendigen Berechtigungen um %(name)s zu sehen."
 
+msgid ""
+"Two-factor authentication is mandatory for your account. Please sign out and "
+"sign in again to set it up."
+msgstr ""
+"Für dein Konto ist die Zwei-Faktor-Authentifizierung vorgeschrieben. Bitte "
+"melde dich ab und wieder an, um sie einzurichten."
+
+msgid "This access token may only read."
+msgstr "Dieses Zugangstoken darf nur lesen."
+
+msgid "No member is linked to this account."
+msgstr "Diesem Konto ist kein Mitglied zugeordnet."
+
 msgid "Please keep filesize under {} MiB. Current filesize: {:10.2f} MiB."
 msgstr "Maximale Dateigröße {} MiB. Aktuelle Dateigröße: {:10.2f} MiB."
 
@@ -38,8 +51,91 @@ msgstr "Dateityp nicht unterstützt."
 msgid "Please keep filesize under {}. Current filesize: {}"
 msgstr "Maximale Dateigröße {}. Aktuelle Dateigröße: {}."
 
+msgid "Please enter your feedback."
+msgstr "Bitte gib dein Feedback ein."
+
+#, python-format
+msgid "Feedback is limited to %(limit)s characters."
+msgstr "Feedback ist auf %(limit)s Zeichen begrenzt."
+
+msgid "Please enter a response."
+msgstr "Bitte gib eine Antwort ein."
+
+#, python-format
+msgid "A response is limited to %(limit)s characters."
+msgstr "Eine Antwort ist auf %(limit)s Zeichen begrenzt."
+
+msgid ""
+"The sender cannot be answered: the feedback was sent without an account, or "
+"the account has no email address."
+msgstr ""
+"Die Person kann keine Antwort erhalten: Das Feedback wurde ohne Konto "
+"gesendet, oder zum Konto ist keine E-Mail-Adresse hinterlegt."
+
+msgid "The email could not be sent. Please try again later."
+msgstr ""
+"Die E-Mail konnte nicht gesendet werden. Bitte versuche es später noch "
+"einmal."
+
+msgid "Your feedback is now marked as resolved."
+msgstr "Dein Feedback ist damit als erledigt markiert."
+
+msgid "Response to your feedback"
+msgstr "Antwort auf dein Feedback"
+
+msgid "(empty)"
+msgstr "(leer)"
+
+msgid "Feedback"
+msgstr "Feedback"
+
+msgid "Message"
+msgstr "Nachricht"
+
+msgid "Received on"
+msgstr "Eingegangen am"
+
+msgid "Submitted by"
+msgstr "Eingereicht von"
+
+msgid "Page"
+msgstr "Seite"
+
+msgid "Browser"
+msgstr "Browser"
+
+msgid "Resolved on"
+msgstr "Erledigt am"
+
+msgid "Resolved by"
+msgstr "Erledigt von"
+
+msgid "Author"
+msgstr "Verfasst von"
+
+msgid "Sent on"
+msgstr "Gesendet am"
+
+msgid "Feedback response"
+msgstr "Antwort auf Feedback"
+
+msgid "Feedback responses"
+msgstr "Antworten auf Feedback"
+
 msgid "Startpage"
 msgstr "Startseite"
+
+msgid "Two-factor authentication"
+msgstr "Zwei-Faktor-Authentifizierung"
+
+msgid ""
+"Whether signing in needs a second factor. An account's own setting comes "
+"first, then its permission groups (required before not required), then the "
+"configured default."
+msgstr ""
+"Ob die Anmeldung einen zweiten Faktor braucht. Die Einstellung des Kontos "
+"selbst geht vor, dann die seiner Rechtegruppen (vorgeschrieben vor nicht "
+"vorgeschrieben), dann die Voreinstellung."
 
 msgid "Permissions"
 msgstr "Berechtigungen"
@@ -47,8 +143,118 @@ msgstr "Berechtigungen"
 msgid "Important dates"
 msgstr "Wichtigen Daten"
 
+msgid "Only a superuser may grant or revoke superuser status."
+msgstr ""
+"Nur Administrator*innen können Administrator*innen-Rechte vergeben oder "
+"entziehen."
+
+msgid "You cannot grant Kompass access without having it yourself."
+msgstr "Du kannst keinen Kompass-Zugang vergeben, ohne ihn selbst zu haben."
+
+msgid "The two-factor authentication of your Kompass login was reset"
+msgstr ""
+"Die Zwei-Faktor-Authentifizierung deines Kompass-Kontos wurde zurückgesetzt"
+
+msgid "You cannot delete your own account."
+msgstr "Du kannst dein eigenes Konto nicht löschen."
+
+msgid "Registration key is invalid or has expired."
+msgstr "Der Registrierungscode ist ungültig oder abgelaufen."
+
+msgid "You entered a wrong password."
+msgstr "Das eingegebene Passwort ist falsch."
+
+msgid "Registration failed."
+msgstr "Die Registrierung ist fehlgeschlagen."
+
+msgid "Access tokens can only be managed after signing in."
+msgstr "Zugangstokens lassen sich nur nach einer Anmeldung verwalten."
+
+msgid "Give the token a name."
+msgstr "Gib dem Token einen Namen."
+
+msgid "Choose one of the offered lifetimes."
+msgstr "Wähle eine der angebotenen Gültigkeitsdauern."
+
+msgid "Only superusers can create tokens for other accounts."
+msgstr "Nur Superuser können Tokens für andere Konten erstellen."
+
+msgid ""
+"Two-factor authentication is mandatory for your account, so your last second "
+"factor cannot be removed. Add another one first."
+msgstr ""
+"Für dein Konto ist die Zwei-Faktor-Authentifizierung vorgeschrieben, daher "
+"kannst du deinen letzten zweiten Faktor nicht entfernen. Richte zuerst einen "
+"weiteren ein."
+
+msgid ""
+"Two-factor authentication can only be managed after signing in to Kompass."
+msgstr ""
+"Die Zwei-Faktor-Anmeldung lässt sich nur nach einer Anmeldung in Kompass "
+"verwalten."
+
+msgid "Two-factor authentication is handled by your identity provider."
+msgstr "Die Zwei-Faktor-Authentifizierung übernimmt dein Identitätsanbieter."
+
+msgid "Please confirm it is you first."
+msgstr "Bitte bestätige zuerst, dass du es bist."
+
+msgid "Please confirm with one of your second factors."
+msgstr "Bitte bestätige mit einem deiner zweiten Faktoren."
+
+msgid "This setup has expired. Please start again."
+msgstr "Die Einrichtung ist abgelaufen. Bitte beginne von vorn."
+
+msgid "Give it a name."
+msgstr "Gib einen Namen an."
+
+msgid "At most 100 characters."
+msgstr "Höchstens 100 Zeichen."
+
+msgid "You have no security key."
+msgstr "Du hast keinen Sicherheitsschlüssel."
+
+msgid "Too many failed attempts. Please wait a few minutes and try again."
+msgstr ""
+"Zu viele Fehlversuche. Bitte warte ein paar Minuten und versuche es dann "
+"erneut."
+
+msgid "That did not work. Please try again."
+msgstr "Das hat nicht geklappt. Bitte versuche es erneut."
+
+msgid "The code is not correct. Please try again."
+msgstr "Der Code ist nicht korrekt. Bitte versuche es erneut."
+
+msgid "The security key could not be registered."
+msgstr "Der Sicherheitsschlüssel konnte nicht registriert werden."
+
+msgid "You have no authenticator app."
+msgstr "Du hast keine Authenticator-App."
+
+msgid "A second factor was removed from your Kompass login"
+msgstr "Von deinem Kompass-Konto wurde ein zweiter Faktor entfernt"
+
+msgid "Set up a second factor first."
+msgstr "Richte zuerst einen zweiten Faktor ein."
+
 msgid "Authentication"
 msgstr "Authentifizierung"
+
+msgid "Signing in with this security key did not work."
+msgstr "Die Anmeldung mit diesem Sicherheitsschlüssel hat nicht geklappt."
+
+msgid ""
+"Your authenticator app cannot be checked at the moment. Please use a "
+"security key or a recovery code."
+msgstr ""
+"Deine Authenticator-App kann gerade nicht geprüft werden. Bitte verwende "
+"einen Sicherheitsschlüssel oder einen Wiederherstellungscode."
+
+msgid "Security key"
+msgstr "Sicherheitsschlüssel"
+
+msgid "Authenticator app"
+msgstr "Authenticator-App"
 
 msgid "Permission group"
 msgstr "Berechtigungsgruppe"
@@ -71,6 +277,79 @@ msgstr "Aktives Registrierungspasswort"
 msgid "Active registration passwords"
 msgstr "Aktive Registrierungspasswörter"
 
+msgid "name"
+msgstr "Name"
+
+msgid "read only"
+msgstr "nur lesen"
+
+msgid "created"
+msgstr "erstellt"
+
+msgid "created by"
+msgstr "erstellt von"
+
+msgid "Personal access token"
+msgstr "Persönliches Zugangstoken"
+
+msgid "Personal access tokens"
+msgstr "Persönliche Zugangstokens"
+
+msgid "Can create personal access tokens"
+msgstr "Kann persönliche Zugangstokens erstellen"
+
+msgid "last used"
+msgstr "zuletzt benutzt"
+
+msgid "Authenticator apps"
+msgstr "Authenticator-Apps"
+
+msgid "Security keys"
+msgstr "Sicherheitsschlüssel"
+
+msgid "Inherit"
+msgstr "Übernehmen"
+
+msgid "Required"
+msgstr "Vorgeschrieben"
+
+msgid "Not required"
+msgstr "Nicht vorgeschrieben"
+
+msgid "Only a superuser may change a superuser account."
+msgstr ""
+"Nur Administrator*innen können das Konto einer Administrator*in ändern."
+
+msgid "You cannot change an account that has rights you do not hold yourself."
+msgstr "Du kannst kein Konto ändern, das Rechte hat, die du selbst nicht hast."
+
+msgid ""
+"Only a superuser may do this for an account or member record that has rights "
+"through the member access lists or by leading groups or excursions."
+msgstr ""
+"Nur Administrator*innen können das für ein Konto oder einen Teilnehmenden-"
+"Datensatz tun, der über die Zugriffslisten oder als Leitung von Gruppen oder "
+"Ausfahrten Rechte hat."
+
+#, python-format
+msgid "You cannot grant permissions you do not hold yourself: %(permissions)s"
+msgstr ""
+"Du kannst keine Rechte vergeben, die du selbst nicht hast: %(permissions)s"
+
+msgid ""
+"Only a superuser may exempt your own account from two-factor authentication."
+msgstr ""
+"Nur Administrator*innen können dein eigenes Konto von der Zwei-Faktor-"
+"Authentifizierung ausnehmen."
+
+msgid ""
+"You cannot exempt this permission group from two-factor authentication: it "
+"or one of its members has rights you do not hold yourself."
+msgstr ""
+"Du kannst diese Rechtegruppe nicht von der Zwei-Faktor-Authentifizierung "
+"ausnehmen: Sie oder eines ihrer Mitglieder hat Rechte, die du selbst nicht "
+"hast."
+
 msgid "Registration"
 msgstr "Registrierung"
 
@@ -88,11 +367,18 @@ msgstr "Falls du denkst, dass das ein Fehler ist, bitte"
 msgid "contact us."
 msgstr "kontaktiere uns."
 
+msgid "Reset password"
+msgstr "Passwort zurücksetzen"
+
 msgid "Register"
 msgstr "Registrieren"
 
 msgid "Welcome, "
 msgstr "Willkommen, "
+
+msgid "To reset your password, please enter a new password below."
+msgstr ""
+"Um dein Passwort zurückzusetzen, gib bitte unten ein neues Passwort ein."
 
 msgid ""
 "To set your personal login data, please enter the password that you received."
@@ -100,8 +386,18 @@ msgstr ""
 "Um deine persönlichen Zugansdaten festzulegen, gib bitte das Passwort ein, "
 "das du erhalten hast."
 
+msgid "Username"
+msgstr "Benutzername"
+
 msgid "submit"
 msgstr "Einreichen"
+
+msgid ""
+"To reset your password for Kompass, please enter the password that you "
+"received."
+msgstr ""
+"Um dein Passwort für Kompass zurückzusetzen, gib bitte das Passwort ein, das "
+"du erhalten hast."
 
 msgid ""
 "To set your personal login data for Kompass, please enter the password that "
@@ -110,24 +406,43 @@ msgstr ""
 "Um deine persönlichen Zugangsdaten festzulegen, gib bitte das Passwort ein, "
 "das du erhalten hast."
 
+msgid "Password reset successful"
+msgstr "Passwort erfolgreich zurückgesetzt"
+
 msgid "Registration successful"
 msgstr "Zugangsdaten erfolgreich festgelegt"
+
+msgid "You successfully reset your password. You can now proceed to"
+msgstr ""
+"Du hast dein Passwort erfolgreich zurückgesetzt. Du kannst nun weiter zum"
 
 msgid "You successfully set your login data. You can now proceed to"
 msgstr ""
 "Du hast deine Zugangsdaten erfolgreich festgelegt. Du kannst nun weiter zum"
 
-msgid "You entered a wrong password."
-msgstr "Das eingegebene Passwort ist falsch."
+msgid "Your Kompass login was locked"
+msgstr "Die Anmeldung in deinem Kompass-Konto wurde gesperrt"
+
+#, python-format
+msgid "Your personal access token created before was revoked."
+msgid_plural ""
+"Your %(count)d personal access tokens created before were revoked."
+msgstr[0] "Dein zuvor erstelltes persönliches Zugangstoken wurde widerrufen."
+msgstr[1] ""
+"Deine %(count)d zuvor erstellten persönlichen Zugangstokens wurden "
+"widerrufen."
+
+msgid "A second factor was added to your Kompass login"
+msgstr "Zu deinem Kompass-Konto wurde ein zweiter Faktor hinzugefügt"
+
+msgid "Documentation"
+msgstr "Dokumentation"
 
 msgid "Welcome,"
 msgstr "Willkommen, "
 
 msgid "View site"
 msgstr "Auf der Website anzeigen"
-
-msgid "Documentation"
-msgstr "Dokumentation"
 
 msgid "My Profile"
 msgstr "Mein Profil"
@@ -152,6 +467,9 @@ msgstr "Anwendungen verstecken"
 
 msgid "Show hidden"
 msgstr "Zeige Verstecktes"
+
+msgid "External links"
+msgstr "Externe Links"
 
 msgid "Add bookmark"
 msgstr "Lesezeichen hinzufügen"
@@ -182,6 +500,12 @@ msgstr "Anwendungsseite"
 
 msgid "current theme"
 msgstr "Aktuelles Thema"
+
+msgid "History"
+msgstr "Verlauf"
+
+msgid "View on site"
+msgstr "Auf der Website anzeigen"
 
 #, python-format
 msgid ""
@@ -252,41 +576,20 @@ msgstr "Ändern"
 msgid "View"
 msgstr "Anzeigen"
 
-msgid "View on site"
-msgstr "Auf der Website anzeigen"
-
 msgid "Delete?"
 msgstr "Löschen?"
 
-msgid "Unconfirm"
-msgstr "Bestätigung zurücknehmen"
+msgid ""
+"To submit the statement to the finance department, use \"Save and submit\". "
+"Submitted statements can no longer be edited. If you want to make further "
+"changes, use \"Save\" instead."
+msgstr ""
+"Um die Abrechnung einzureichen, verwende \"Speichern und einreichen\". "
+"Eingereichte Abrechnungen können nicht mehr verändert werden. Wenn du "
+"weitere Änderungen machen willst, verwende \"Speichern\"."
 
-msgid "Download summary"
-msgstr "Beleg herunterladen"
-
-msgid "Reduce transactions"
-msgstr "Überweisungen minimieren"
-
-msgid "Overview"
-msgstr "Übersicht"
-
-msgid "Submit"
-msgstr "Einreichen"
-
-msgid "Generate crisis intervention list"
-msgstr "Kriseninterventionsliste erstellen"
-
-msgid "Generate SJR application"
-msgstr "SJR Antrag erstellen"
-
-msgid "Generate seminar report"
-msgstr "Landesjugendplan Antrag erstellen"
-
-msgid "Generate overview"
-msgstr "Hinweise für Jugendleiter*innen erstellen"
-
-msgid "Finance overview"
-msgstr "Kostenübersicht"
+msgid "Save and submit"
+msgstr "Speichern und einreichen"
 
 msgid "Generate group overview"
 msgstr "Gruppenübersicht erstellen"
@@ -294,21 +597,158 @@ msgstr "Gruppenübersicht erstellen"
 msgid "Generate group checklist"
 msgstr "Gruppencheckliste erstellen"
 
-msgid "Request echo"
-msgstr "Rückmeldungsaufforderung verschicken"
-
-msgid "Invite as user"
-msgstr "Als Kompassbenutzer*in einladen"
-
-msgid "Request registration form"
-msgstr "Anmeldeformular anfragen"
-
-msgid "Demote to waiter"
-msgstr "Zurück auf die Warteliste setzen"
-
 msgid "Invite to group"
 msgstr "Zu Gruppe einladen"
 
 #, python-format
 msgid "Add another %(verbose_name)s"
 msgstr "%(verbose_name)s hinzufügen"
+
+msgid "Try again"
+msgstr "Erneut versuchen"
+
+msgid "Code from your authenticator app"
+msgstr "Code aus deiner Authenticator-App"
+
+msgid "Confirm"
+msgstr "Bestätigen"
+
+#, python-brace-format
+msgid ""
+"The server could not start the security key check (HTTP {status}). Please "
+"reload the page and try again."
+msgstr ""
+"Der Server konnte die Abfrage des Sicherheitsschlüssels nicht starten (HTTP "
+"{status}). Bitte lade die Seite neu und versuche es erneut."
+
+msgid "The security key check was cancelled or timed out. Please try again."
+msgstr ""
+"Die Abfrage des Sicherheitsschlüssels wurde abgebrochen oder ist abgelaufen. "
+"Bitte versuche es erneut."
+
+#, python-brace-format
+msgid ""
+"This address ({host}) may not use security keys for {rp_id}. The site is set "
+"up for another domain than the one it is served on; please tell the "
+"administrators."
+msgstr ""
+"Diese Adresse ({host}) darf keine Sicherheitsschlüssel für {rp_id} "
+"verwenden. Die Seite ist für eine andere Domain eingerichtet als die, unter "
+"der sie aufgerufen wird; bitte gib den Administrator*innen Bescheid."
+
+msgid ""
+"This security key is already registered, or it cannot be used here. Please "
+"try another key."
+msgstr ""
+"Dieser Sicherheitsschlüssel ist bereits registriert oder kann hier nicht "
+"verwendet werden. Bitte versuche einen anderen Schlüssel."
+
+msgid ""
+"This browser or security key does not support what is needed here. Please "
+"try another browser or key."
+msgstr ""
+"Dieser Browser oder Sicherheitsschlüssel unterstützt nicht, was hier nötig "
+"ist. Bitte versuche einen anderen Browser oder Schlüssel."
+
+msgid ""
+"This browser does not support security keys. Please use another browser or "
+"another method."
+msgstr ""
+"Dieser Browser unterstützt keine Sicherheitsschlüssel. Bitte verwende einen "
+"anderen Browser oder eine andere Methode."
+
+#, python-brace-format
+msgid "The security key could not be used ({name}). Please try again."
+msgstr ""
+"Der Sicherheitsschlüssel konnte nicht verwendet werden ({name}). Bitte "
+"versuche es erneut."
+
+msgid "The security key did not respond. Please try again."
+msgstr ""
+"Der Sicherheitsschlüssel hat nicht geantwortet. Bitte versuche es erneut."
+
+msgid "Please sign in to continue."
+msgstr "Bitte melde dich an, um fortzufahren."
+
+msgid "Your username and password did not match. Please try again."
+msgstr ""
+"Benutzername und Passwort passen nicht zusammen. Bitte versuche es erneut."
+
+msgid "Sign in"
+msgstr "Anmelden"
+
+msgid "or"
+msgstr "oder"
+
+msgid "Sign in with a passkey"
+msgstr "Mit Passkey anmelden"
+
+msgid "Without a password, with a security key set up as a passkey."
+msgstr ""
+"Ohne Passwort, mit einem als Passkey eingerichteten Sicherheitsschlüssel."
+
+msgid "Confirm it is you with your second factor."
+msgstr "Bestätige mit deinem zweiten Faktor, dass du es bist."
+
+msgid "Use security key"
+msgstr "Sicherheitsschlüssel verwenden"
+
+msgid "Use another method"
+msgstr "Andere Methode verwenden"
+
+msgid "Use another security key"
+msgstr "Anderen Sicherheitsschlüssel verwenden"
+
+msgid "Recovery code"
+msgstr "Wiederherstellungscode"
+
+msgid "Confirm with a recovery code"
+msgstr "Mit Wiederherstellungscode bestätigen"
+
+msgid "Your second factor is set up."
+msgstr "Dein zweiter Faktor ist eingerichtet."
+
+msgid ""
+"These are your recovery codes. Each signs you in once when no second factor "
+"is at hand. Keep them somewhere safe: they are shown only now."
+msgstr ""
+"Das sind deine Wiederherstellungscodes. Jeder meldet dich einmal an, wenn du "
+"keinen zweiten Faktor zur Hand hast. Bewahre sie sicher auf: Sie werden nur "
+"jetzt angezeigt."
+
+msgid ""
+"Your recovery codes were shown once already. New ones can be generated in "
+"the two-factor settings."
+msgstr ""
+"Deine Wiederherstellungscodes wurden bereits angezeigt. Neue kannst du in "
+"den Einstellungen zur Zwei-Faktor-Authentifizierung erzeugen."
+
+msgid "Continue"
+msgstr "Weiter"
+
+msgid ""
+"Two-factor authentication is mandatory for your account. Set up a second "
+"factor to finish signing in."
+msgstr ""
+"Für dein Konto ist die Zwei-Faktor-Authentifizierung vorgeschrieben. Richte "
+"einen zweiten Faktor ein, um die Anmeldung abzuschließen."
+
+msgid "Scan the code with your authenticator app, or enter the key by hand."
+msgstr ""
+"Scanne den Code mit deiner Authenticator-App oder gib den Schlüssel von Hand "
+"ein."
+
+msgid "Open in authenticator app"
+msgstr "In der Authenticator-App öffnen"
+
+msgid "Key:"
+msgstr "Schlüssel:"
+
+msgid "Name"
+msgstr "Name"
+
+msgid "Set up authenticator app"
+msgstr "Authenticator-App einrichten"
+
+msgid "Set up security key"
+msgstr "Sicherheitsschlüssel einrichten"

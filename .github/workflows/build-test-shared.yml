@@ -1,0 +1,271 @@
+name: Build and Test (Shared)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to checkout'
+        required: true
+        type: string
+      pr_number:
+        description: 'Pull request number'
+        required: false
+        type: number
+      head_ref:
+        description: 'PR head ref name'
+        required: false
+        type: string
+      is_pr:
+        description: 'Whether this is a PR build'
+        required: false
+        type: boolean
+        default: false
+      publish:
+        description: >-
+          Whether to push the images to GHCR and comment on the PR. A fork PR
+          passes false: its run has a read-only token and no secrets, so it
+          only builds and tests.
+        required: false
+        type: boolean
+        default: true
+
+env:
+  REGISTRY: ghcr.io
+  APP_IMAGE_NAME: ${{ github.repository }}
+  NGINX_IMAGE_NAME: ${{ github.repository }}-nginx
+  SPA_IMAGE_NAME: ${{ github.repository }}-spa
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # No `permissions` here: the job takes those of the calling job. A called
+    # job may not ask for more than its caller grants, and a fork PR's caller
+    # grants only `contents: read`.
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: inputs.publish
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for application image
+        id: meta-app
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.APP_IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=ref,event=tag
+            type=sha,prefix={{branch}}-,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+          # `latest` comes only from the rule above, i.e. from main. The
+          # default (latest=auto) would also add it for every pushed tag, so a
+          # release of an older branch would take over `latest`.
+          flavor: |
+            latest=false
+
+      - name: Extract metadata for nginx image
+        id: meta-nginx
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.NGINX_IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=ref,event=tag
+            type=sha,prefix={{branch}}-,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+          # `latest` comes only from the rule above, i.e. from main. The
+          # default (latest=auto) would also add it for every pushed tag, so a
+          # release of an older branch would take over `latest`.
+          flavor: |
+            latest=false
+
+      - name: Extract metadata for spa image
+        id: meta-spa
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.SPA_IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=ref,event=tag
+            type=sha,prefix={{branch}}-,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+          # `latest` comes only from the rule above, i.e. from main. The
+          # default (latest=auto) would also add it for every pushed tag, so a
+          # release of an older branch would take over `latest`.
+          flavor: |
+            latest=false
+
+      # A tag build is that release: `v2.0.1` stamps `2.0.1`. Any other build
+      # leaves the version empty, so the image reads it from pyproject.toml and
+      # the commit tells it apart from the release.
+      - name: Determine version
+        id: version
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$REF" == refs/tags/v* ]]; then
+            echo "version=${REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build application image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/production/Dockerfile
+          load: true
+          tags: kompass:test
+          # The layer cache lives in GHCR, under the `buildcache` tag, not in
+          # the GitHub Actions cache: the TeX Live layer is 1.6 GB compressed,
+          # and writing it to the Actions cache took about eight minutes
+          # whenever it was rebuilt (a new base image), where pushing it to
+          # GHCR takes seconds. Actions cache entries also belong to the ref
+          # that wrote them, so a pull request's copy was of no use to main.
+          # Only main writes the cache; pull requests and tags read it.
+          cache-from: |
+            type=registry,ref=${{ env.REGISTRY }}/${{ env.APP_IMAGE_NAME }}:buildcache
+            type=registry,ref=ghcr.io/${{ github.repository }}:latest
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=registry,ref={0}/{1}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', env.REGISTRY, env.APP_IMAGE_NAME) || '' }}
+          build-args: |
+            BUILDKIT_INLINE_CACHE=1
+            KOMPASS_VERSION=${{ steps.version.outputs.version }}
+            KOMPASS_BUILD_SHA=${{ inputs.ref }}
+
+      - name: Comment docker image tags
+        if: inputs.is_pr && inputs.publish
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          number: ${{ inputs.pr_number }}
+          header: deployment
+          message: |
+            📚 **Documentation:** https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/${{ inputs.head_ref }}/
+
+            **Docker Images:**
+            - App: `${{ env.REGISTRY }}/${{ env.APP_IMAGE_NAME }}:pr-${{ inputs.pr_number }}`
+            - Nginx: `${{ env.REGISTRY }}/${{ env.NGINX_IMAGE_NAME }}:pr-${{ inputs.pr_number }}`
+            - SPA: `${{ env.REGISTRY }}/${{ env.SPA_IMAGE_NAME }}:pr-${{ inputs.pr_number }}`
+
+            Add the `awaiting-deployment` label to deploy this PR to a staging server.
+
+      - name: Run tests
+        run: make test-only
+
+      - name: Check coverage
+        run: |
+          echo "=== Coverage Report ==="
+          cat docker/test/htmlcov/coverage_report.txt
+          echo ""
+          echo "=== Coverage Check ==="
+          COVERAGE=$(python3 -c "import json; data=json.load(open('docker/test/htmlcov/coverage.json')); print(data['totals']['percent_covered'])")
+          echo "Coverage: ${COVERAGE}%"
+          if (( $(echo "$COVERAGE < 100" | bc -l) )); then
+            echo "Error: Coverage is ${COVERAGE}%, must be 100%"
+            exit 1
+          fi
+
+      - name: Tag and push application image
+        if: inputs.publish
+        run: |
+          # Tag the built image with all required tags
+          echo "${{ steps.meta-app.outputs.tags }}" | while read -r tag; do
+            docker tag kompass:test "$tag"
+            docker push "$tag"
+          done
+
+      # Without `publish`, the nginx and spa images are still built, so a fork
+      # PR learns whether they build, but nothing is pushed.
+      - name: Build and push nginx image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/production/nginx
+          file: docker/production/nginx/Dockerfile
+          push: ${{ inputs.publish }}
+          tags: ${{ steps.meta-nginx.outputs.tags }}
+          labels: ${{ steps.meta-nginx.outputs.labels }}
+          cache-from: |
+            type=gha,scope=nginx-${{ github.ref_name }}
+            type=gha,scope=nginx-master
+            type=gha,scope=nginx-main
+            type=registry,ref=ghcr.io/${{ github.repository }}-nginx:latest
+          cache-to: type=gha,mode=max,scope=nginx-${{ github.ref_name }}
+          build-args: |
+            BUILDKIT_INLINE_CACHE=1
+
+      - name: Build and push spa image
+        uses: docker/build-push-action@v6
+        with:
+          # The SPA sources live outside docker/, so this builds from the root.
+          context: .
+          file: docker/production/spa/Dockerfile
+          push: ${{ inputs.publish }}
+          tags: ${{ steps.meta-spa.outputs.tags }}
+          labels: ${{ steps.meta-spa.outputs.labels }}
+          cache-from: |
+            type=gha,scope=spa-${{ github.ref_name }}
+            type=gha,scope=spa-master
+            type=gha,scope=spa-main
+            type=registry,ref=ghcr.io/${{ github.repository }}-spa:latest
+          cache-to: type=gha,mode=max,scope=spa-${{ github.ref_name }}
+          build-args: |
+            BUILDKIT_INLINE_CACHE=1
+
+      - name: Output image tags
+        if: inputs.publish
+        run: |
+          echo "Application image tags:"
+          echo "${{ steps.meta-app.outputs.tags }}"
+          echo ""
+          echo "Nginx image tags:"
+          echo "${{ steps.meta-nginx.outputs.tags }}"
+          echo ""
+          echo "SPA image tags:"
+          echo "${{ steps.meta-spa.outputs.tags }}"
+
+      - name: Check for awaiting-deployment label and trigger deploy
+        if: inputs.is_pr && inputs.publish
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = ${{ inputs.pr_number }};
+
+            // Check if PR has awaiting-deployment label
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber
+            });
+
+            const hasLabel = pr.labels.some(label => label.name === 'awaiting-deployment');
+
+            if (hasLabel) {
+              console.log('PR has awaiting-deployment label, triggering deployment');
+              await github.rest.actions.createWorkflowDispatch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'deploy-pr.yml',
+                ref: '${{ github.ref_name }}',
+                inputs: {
+                  pr_number: prNumber.toString()
+                }
+              });
+            } else {
+              console.log('PR does not have awaiting-deployment label, skipping deployment');
+            }
