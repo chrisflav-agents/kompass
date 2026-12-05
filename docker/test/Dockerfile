@@ -1,7 +1,13 @@
-FROM python:3.9-bookworm
+FROM python:3.13-trixie
 
 # install additional dependencies
 RUN apt-get update && apt-get install -y gettext texlive texlive-fonts-extra pandoc
+
+# `mysql` and `mysqldump`, with which the parallel test run copies the test database
+# for each worker (and `manage.py dbshell` connects). A layer of its own, so the
+# one above, which is by far the largest, stays cached.
+RUN apt-get update && apt-get install -y --no-install-recommends mariadb-client \
+    && rm -rf /var/lib/apt/lists/*
 
 # create user
 RUN groupadd -g 501 app && useradd -g 501 -u 501 -m -d /app app
@@ -21,7 +27,7 @@ USER app
 ENV PATH="/app/.local/bin:$PATH"
 
 # install requirements
-COPY --chown=app:app ./requirements.txt /app/requirements.txt
-RUN pip install uwsgi -r requirements.txt
+COPY --chown=app:app ./pyproject.toml ./uv.lock /app/
+RUN pip install uv && uv export -o requirements.txt && pip install -r requirements.txt
 
 COPY --chown=app:app . /app

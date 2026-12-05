@@ -59,8 +59,13 @@ class MemberWaitingList(Person):
             "delete_obj": has_global_perm("members.delete_global_memberwaitinglist"),
         }
 
+    def latest_invitation(self):
+        # Picked in Python, so a list that prefetched the invitations asks
+        # nothing more per row.
+        return max(self.invitationtogroup_set.all(), key=lambda inv: inv.pk, default=None)
+
     def latest_group_invitation(self):
-        gi = self.invitationtogroup_set.order_by("-pk").first()
+        gi = self.latest_invitation()
         if gi:
             return "{group}: {status}".format(group=gi.group.name, status=gi.status())
         else:

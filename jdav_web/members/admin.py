@@ -1,10 +1,13 @@
 import json
+import threading
 from functools import update_wrapper
+from urllib.parse import parse_qs
 
 import nested_admin
 from contrib.admin import CommonAdminInlineMixin
 from contrib.admin import CommonAdminMixin
-from contrib.admin import decorate_admin_view
+from contrib.admin import extra_button
+from contrib.admin import ExtraButtonsMixin
 from contrib.media import ensure_media_dir
 from contrib.media import serve_media
 from django import forms
@@ -12,12 +15,14 @@ from django.conf import settings
 from django.contrib import admin
 from django.contrib import messages
 from django.contrib.admin import DateFieldListFilter
+from django.contrib.admin.widgets import FilteredSelectMultiple
 from django.contrib.contenttypes.admin import GenericTabularInline
 from django.core.exceptions import ValidationError
 from django.db.models import Case
 from django.db.models import ExpressionWrapper
 from django.db.models import F
 from django.db.models import IntegerField
+from django.db.models import Q
 from django.db.models import TextField
 from django.db.models import When
 from django.forms import Textarea
@@ -29,9 +34,18 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
+from finance.inputs import clean_value
+from finance.inputs import declarations
+from finance.inputs import form_field
+from finance.inputs import stored as stored_answers
 from finance.models import BillOnExcursionProxy
+from finance.models import Statement
 from finance.models import StatementOnExcursionProxy
+from logindata.rights import login_refusal
+from logindata.rights import member_change_refusal
 from mailer.models import Message
+from members.pdf import NO_PUBLIC_GROUPS
+from members.pdf import render_tex_with_attachments
 from schwifty import IBAN
 from utils import get_member
 from utils import mondays_until_nth
@@ -62,10 +76,47 @@ from .models import RegistrationPassword
 from .models import TrainingCategory
 from .models import WEEKDAYS
 from .pdf import fill_pdf_form
+from .pdf import generate_crisis_intervention_list_pdf
 from .pdf import render_docx
 from .pdf import render_tex
 
 # from easy_select2 import apply_select2
+
+_thread_locals = threading.local()
+
+
+class AccountGuardAdminMixin:
+    """Refuse a member form that would take over an account (see ``logindata.rights``).
+
+    Linking or unlinking an account, or changing the addresses its login and
+    echo mails go to, decides who can sign in as it. Deleting the record strips
+    the account of the member rights that protect it, so that is refused under
+    the same rule -- for the delete page and the bulk action alike, which both
+    ask ``has_delete_permission`` per object.
+    """
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and login_refusal(request.user, obj):
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def get_form(self, request, obj=None, **kwargs):
+        base = super().get_form(request, obj, **kwargs)
+
+        class Form(base):
+            def clean(self):
+                cleaned = super().clean()
+                changes = {
+                    key: cleaned[key]
+                    for key in ("user", "email", "alternative_email")
+                    if key in cleaned
+                }
+                refusal = member_change_refusal(request.user, self.instance, changes)
+                if refusal:
+                    raise ValidationError(refusal)
+                return cleaned
+
+        return Form
 
 
 class FilteredMemberFieldMixin:
@@ -173,6 +224,53 @@ class CreateObjectFromForm(forms.Form):
     _selected_action = forms.CharField(widget=forms.MultipleHiddenInput)
 
 
+class CrisisInterventionListForm(forms.Form):
+    """Form for creating a crisis intervention list for ad-hoc activities."""
+
+    activity = forms.CharField(
+        max_length=50,
+        label=_("Activity"),
+        help_text=_("Name of the activity"),
+    )
+    place = forms.CharField(
+        max_length=50,
+        label=_("Location"),
+        help_text=_("Location where the activity takes place"),
+    )
+    start_date = forms.DateField(
+        label=_("Start date"),
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+        help_text=_("Start date of the activity"),
+        initial=timezone.now().strftime("%Y-%m-%d"),
+    )
+    end_date = forms.DateField(
+        label=_("End date"),
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+        help_text=_("End date of the activity"),
+        initial=timezone.now().strftime("%Y-%m-%d"),
+    )
+    description = forms.CharField(
+        widget=forms.Textarea(attrs={"rows": 4}),
+        label=_("Description"),
+        help_text=_("Description of the activity"),
+        required=False,
+    )
+    youth_leaders = forms.ModelMultipleChoiceField(
+        queryset=Member.objects.all(),
+        label=_("Youth leaders"),
+        help_text=_("Youth leaders supervising the activity"),
+        required=False,
+        widget=FilteredSelectMultiple(_("Youth leaders"), is_stacked=False),
+    )
+    groups = forms.ModelMultipleChoiceField(
+        queryset=Group.objects.all(),
+        label=_("Groups"),
+        help_text=_("Groups participating in the activity"),
+        required=False,
+        widget=FilteredSelectMultiple(_("Groups"), is_stacked=False),
+    )
+
+
 class MemberAdminForm(forms.ModelForm):
     class Meta:
         model = Member
@@ -189,7 +287,8 @@ class MemberAdminForm(forms.ModelForm):
 
 
 # Register your models here.
-class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
+class MemberAdmin(AccountGuardAdminMixin, ExtraButtonsMixin, CommonAdminMixin, admin.ModelAdmin):
+    documentation_url = "user_manual/members.html"
     fieldsets = [
         (
             None,
@@ -216,7 +315,18 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
             _("Contact information"),
             {"fields": ["street", "plz", "town", "address_extra", "country", "iban"]},
         ),
-        (_("Skills"), {"fields": ["swimming_badge", "climbing_badge", "alpine_experience"]}),
+        (
+            _("Skills"),
+            {
+                "classes": ["show-excursions-link"],
+                "fields": [
+                    "swimming_badge",
+                    "climbing_badge",
+                    "alpine_experience",
+                    "show_excursions_link",
+                ],
+            },
+        ),
         (
             _("Others"),
             {
@@ -256,7 +366,7 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
     search_fields = ("prename", "lastname", "email")
     list_filter = ("echoed", "group")
     list_display_links = None
-    readonly_fields = ["echoed", "good_conduct_certificate_valid"]
+    readonly_fields = ["echoed", "good_conduct_certificate_valid", "show_excursions_link"]
     inlines = [
         EmergencyContactInline,
         MemberDocumentInline,
@@ -306,14 +416,9 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
 
         custom_urls = [
             path(
-                "<path:object_id>/inviteasuser/",
-                wrap(self.invite_as_user_view),
-                name="{}_{}_inviteasuser".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
-                "<path:object_id>/requestecho/",
-                wrap(self.request_echo_view),
-                name="{}_{}_requestecho".format(self.opts.app_label, self.opts.model_name),
+                "create_crisis_intervention_list/",
+                wrap(self.create_crisis_intervention_list_view),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_create_crisis_intervention_list",
             ),
         ]
         return custom_urls + urls
@@ -322,11 +427,45 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
         queryset = super().get_queryset(request)
         return annotate_activity_score(queryset.prefetch_related("group"))
 
+    def _get_group_from_request(self, request):
+        """Return the Group matching a group__id__exact filter in the request, if any."""
+        group_id = request.GET.get("group__id__exact")
+        if group_id:
+            try:
+                return Group.objects.get(pk=group_id)
+            except Group.DoesNotExist:
+                pass
+        return None
+
+    def _get_group_from_changelist_filters(self, request):
+        """Return the Group from _changelist_filters in the request GET params, if any."""
+        changelist_filters = request.GET.get("_changelist_filters", "")
+        if changelist_filters:
+            filters = parse_qs(changelist_filters)
+            group_ids = filters.get("group__id__exact", [])
+            if group_ids:
+                try:
+                    return Group.objects.get(pk=group_ids[0])
+                except Group.DoesNotExist:
+                    pass
+        return None
+
+    def changelist_view(self, request, extra_context=None):
+        _thread_locals.request = request
+        extra_context = extra_context or {}
+        current_group = self._get_group_from_request(request)
+        if current_group is not None:
+            extra_context["current_group"] = current_group
+        return super().changelist_view(request, extra_context)
+
     def change_view(self, request, object_id, form_url="", extra_context=None):
         try:
             extra_context = extra_context or {}
             extra_context["qualities"] = Member.objects.get(pk=object_id).get_skills()
             extra_context["activities"] = Member.objects.get(pk=object_id).get_activities()
+            current_group = self._get_group_from_changelist_filters(request)
+            if current_group is not None:
+                extra_context["current_group"] = current_group
             return super().change_view(
                 request, object_id, form_url=form_url, extra_context=extra_context
             )
@@ -336,11 +475,16 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
     def send_mail_to(self, request, queryset):
         member_pks = [m.pk for m in queryset]
         query = str(member_pks).replace(" ", "")
-        return HttpResponseRedirect(
-            reverse("admin:mailer_message_add") + "?members={}".format(query)
-        )
+        return HttpResponseRedirect(reverse("admin:mailer_message_add") + f"?members={query}")
 
     send_mail_to.short_description = _("Compose new mail to selected members")
+
+    def show_excursions_link(self, obj):
+        url = reverse("admin:members_freizeit_changelist") + f"?has_participant={obj.pk}"
+        text = _("Link to excursions")
+        return format_html(f"<a href='{url}'>{text}</a>")
+
+    show_excursions_link.short_description = _("Participated in excursions")
 
     def create_object_from(self, request, queryset):
         """
@@ -348,6 +492,7 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
         - `MemberNoteList`
         - `Freizeit`
         - `Message`
+        - `CrisisInterventionList` (generates PDF directly)
         """
         MODELS = {
             "MemberNoteList": MemberNoteList,
@@ -355,14 +500,24 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
             "Message": Message,
         }
         choice = request.POST.get("choice")
+
+        # Handle crisis intervention list separately (no model, direct to form)
+        if "create" in request.POST and choice == "CrisisInterventionList":
+            member_pks = [m.pk for m in queryset]
+            query = str(member_pks).replace(" ", "")
+            return HttpResponseRedirect(
+                reverse("admin:members_member_create_crisis_intervention_list")
+                + f"?members={query}"
+            )
+
         model = MODELS.get(choice)
         if "create" in request.POST and model is not None:
             member_pks = [m.pk for m in queryset]
             query = str(member_pks).replace(" ", "")
 
             return HttpResponseRedirect(
-                reverse("admin:{}_{}_add".format(model._meta.app_label, model._meta.model_name))
-                + "?members={}".format(query)
+                reverse(f"admin:{model._meta.app_label}_{model._meta.model_name}_add")
+                + f"?members={query}"
             )
 
         elif "add_to_selected" in request.POST:
@@ -372,9 +527,7 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
             if entry_id is None or model is None:
                 # If validation failed, return to member list
                 return HttpResponseRedirect(
-                    reverse(
-                        "admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name)
-                    )
+                    reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
                 )
 
             try:
@@ -391,7 +544,7 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
                 )
                 return HttpResponseRedirect(
                     reverse(
-                        "admin:{}_{}_change".format(model._meta.app_label, model._meta.model_name),
+                        f"admin:{model._meta.app_label}_{model._meta.model_name}_change",
                         args=(entry_id,),
                     )
                 )
@@ -426,6 +579,12 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
                     ).order_by(MODEL_ORDERING[key])
                 ]
 
+        # Add Crisis Intervention List option (create only, no add to existing)
+        if request.user.has_perm("members.add_global_freizeit"):
+            allowed_choices.append(
+                {"value": "CrisisInterventionList", "label": _("Crisis Intervention List")}
+            )
+
         id_list = queryset.values_list("id", flat=True)
         context = dict(
             self.admin_site.each_context(request),
@@ -448,8 +607,6 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
         success = False
 
         for member in queryset:
-            if not member.gets_newsletter:
-                continue
             if not member.birth_date:
                 messages.error(
                     request,
@@ -465,21 +622,10 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
 
     request_echo.short_description = _("Request echo from selected members")
 
-    def request_echo_view(self, request, object_id):
+    @extra_button(_("Request echo"), url_name="requestecho")
+    def request_echo_view(self, request, member):
         """Request echo from a single member from Button in single member view."""
-        try:
-            member = Member.objects.get(pk=object_id)
-        except Member.DoesNotExist:
-            messages.error(request, _("Member not found."))
-            return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
-            )
-
-        if not member.gets_newsletter:
-            messages.warning(
-                request, _("%(name)s does not receive the newsletter.") % {"name": member.name}
-            )
-        elif not member.birth_date:
+        if not member.birth_date:
             messages.error(
                 request,
                 _(
@@ -494,15 +640,20 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
 
         return HttpResponseRedirect(
             reverse(
-                "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                args=(object_id,),
+                f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
+                args=(member.pk,),
             )
         )
 
     def invite_as_user(self, request, queryset):
         failures = []
         for member in queryset:
-            success = member.invite_as_user()
+            refusal = login_refusal(request.user, member)
+            if refusal:
+                failures.append(member)
+                messages.error(request, "{}: {}".format(member.name, refusal))
+                continue
+            success = member.invite_as_user(request.user)
             if not success:
                 failures.append(member)
                 messages.error(
@@ -521,6 +672,19 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
                 request, _("Some members have been invited, others could not be invited.")
             )
 
+    def request_password_reset(self, request, member):
+        refusal = member.user and login_refusal(request.user, member)
+        if refusal:
+            messages.error(request, refusal)
+            return
+        success = member.request_password_reset(request.user)
+        if success:
+            messages.success(
+                request, _("Password reset email sent to %(name)s.") % {"name": str(member)}
+            )
+        else:
+            messages.error(request, _("Could not send password reset email."))
+
     def has_may_invite_as_user_permission(self, request):
         return request.user.has_perm("{}.{}".format(self.opts.app_label, "may_invite_as_user"))
 
@@ -529,17 +693,18 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
             # this should be unreachable, because of allowed_permissions attribute
             messages.error(request, _("Permission denied."))
             return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
             )
         if "apply" in request.POST:
             self.invite_as_user(request, queryset)
             return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
             )
 
         context = dict(
             self.admin_site.each_context(request),
             title=_("Invite as user"),
+            view_header=_("Invite multiple members as users"),
             opts=self.opts,
             members=queryset,
             form=InviteAsUserForm(
@@ -551,62 +716,58 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
     invite_as_user_action.short_description = _("Invite selected members to join Kompass as users.")
     invite_as_user_action.allowed_permissions = ("may_invite_as_user",)
 
-    def invite_as_user_view(self, request, object_id):
-        if not request.user.has_perm("members.may_invite_as_user"):
-            messages.error(request, _("Permission denied."))
-            return HttpResponseRedirect(
-                reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                    args=(object_id,),
-                )
-            )
-        try:
-            m = Member.objects.get(pk=object_id)
-        except Member.DoesNotExist:
-            messages.error(request, _("Member not found."))
-            return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
-            )
-        if m.user:
-            messages.error(request, _("%(name)s already has login data.") % {"name": str(m)})
-            return HttpResponseRedirect(
-                reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                    args=(object_id,),
-                )
-            )
-        if not m.has_internal_email():
+    @extra_button(
+        _("Invite as user"),
+        url_name="inviteasuser",
+        permission="members.may_invite_as_user",
+        dynamic_label=lambda m: _("Request password reset") if m.user else _("Invite as user"),
+        documentation_url="user_manual/members.html",
+    )
+    def invite_as_user_view(self, request, member):
+        is_password_reset = bool(member.user)
+        if not member.has_internal_email():
             messages.error(
                 request,
                 _("The configured email address for %(name)s is not an internal one.")
-                % {"name": str(m)},
+                % {"name": str(member)},
             )
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                    args=(object_id,),
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
+                    args=(member.pk,),
                 )
             )
         if "apply" in request.POST:
-            self.invite_as_user(request, Member.objects.filter(pk=object_id))
+            if is_password_reset:
+                self.request_password_reset(request, member)
+            else:
+                self.invite_as_user(request, Member.objects.filter(pk=member.pk))
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                    args=(object_id,),
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
+                    args=(member.pk,),
                 )
             )
 
         context = dict(
             self.admin_site.each_context(request),
-            title=_("Invite as user"),
+            title=_("Reset password") if is_password_reset else _("Invite as user"),
             opts=self.opts,
-            member=m,
-            object=m,
+            member=member,
+            object=member,
+            is_password_reset=is_password_reset,
         )
-        if m.invite_as_user_key:
-            messages.warning(
-                request, _("{name} already has a pending invitation as user.".format(name=str(m)))
-            )
+        if member.invite_as_user_key:
+            if is_password_reset:
+                messages.warning(
+                    request,
+                    _("{name} already has a pending password reset link.").format(name=str(member)),
+                )
+            else:
+                messages.warning(
+                    request,
+                    _("{name} already has a pending invitation as user.").format(name=str(member)),
+                )
         return render(request, "admin/invite_as_user.html", context=context)
 
     def activity_score(self, obj):
@@ -631,15 +792,16 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
 
     def name_text_or_link(self, obj):
         if not hasattr(obj, "_viewable") or obj._viewable:
-            return format_html(
-                '<a href="{link}">{name}</a>'.format(
-                    link=reverse(
-                        "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                        args=(obj.pk,),
-                    ),
-                    name=obj.name,
-                )
+            url = reverse(
+                f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
+                args=(obj.pk,),
             )
+            request = getattr(_thread_locals, "request", None)
+            if request is not None:
+                preserved_filters = self.get_preserved_filters(request)
+                if preserved_filters:
+                    url = f"{url}?{preserved_filters}"
+            return format_html('<a href="{link}">{name}</a>', link=url, name=obj.name)
         else:
             return obj.name
 
@@ -653,12 +815,68 @@ class MemberAdmin(CommonAdminMixin, admin.ModelAdmin):
 
     unconfirm.short_description = _("Unconfirm selected members.")
 
+    def create_crisis_intervention_list_view(self, request):
+        """View for creating crisis intervention lists for ad-hoc activities."""
+        # Get selected members from query parameter
+        raw_members = request.GET.get("members", "")
+        try:
+            m_ids = json.loads(raw_members)
+            if not isinstance(m_ids, list):
+                raise ValueError()
+            members = Member.objects.filter(pk__in=m_ids)
+            if not members.exists():
+                raise ValueError()
+        except (json.JSONDecodeError, ValueError):
+            messages.error(request, _("Invalid member selection."))
+            return HttpResponseRedirect(
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
+            )
+
+        # Handle form submission
+        if request.method == "POST":
+            form = CrisisInterventionListForm(request.POST)
+            if form.is_valid():
+                form_data = form.cleaned_data
+
+                # Generate PDF using shared function
+                return generate_crisis_intervention_list_pdf(
+                    name=form_data["activity"],
+                    description=form_data["description"],
+                    code=f"K-{timezone.now():%y%m%d}",
+                    place=form_data["place"],
+                    destination="",
+                    groups=form_data.get("groups", []),
+                    staff=form_data.get("youth_leaders", []),
+                    start_date=form_data["start_date"],
+                    end_date=form_data["end_date"],
+                    tour_type="",
+                    tour_approach="",
+                    members=list(members),
+                )
+        else:
+            form = CrisisInterventionListForm()
+
+        # Render form template
+        context = dict(
+            self.admin_site.each_context(request),
+            title=_("Create Crisis Intervention List"),
+            opts=self.opts,
+            form=form,
+            members=members,
+            members_json=raw_members,
+        )
+        return render(request, "admin/create_crisis_intervention_list.html", context=context)
+
 
 class DemoteToWaiterForm(forms.Form):
     _selected_action = forms.CharField(widget=forms.MultipleHiddenInput)
 
 
-class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
+class MemberUnconfirmedAdmin(
+    AccountGuardAdminMixin, ExtraButtonsMixin, CommonAdminMixin, admin.ModelAdmin
+):
+    documentation_url = "user_manual/waitinglist.html"
+    extra_buttons_model = MemberUnconfirmedProxy
     fieldsets = [
         (
             None,
@@ -707,14 +925,14 @@ class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
         "age",
         "get_group",
         "confirmed_mail",
-        "confirmed_alternative_mail",
+        "display_confirmed_alternative_mail",
         "registration_form_uploaded",
     )
     search_fields = ("prename", "lastname", "email")
     list_filter = ("group", "confirmed_mail", "confirmed_alternative_mail")
     readonly_fields = [
         "confirmed_mail",
-        "confirmed_alternative_mail",
+        "display_confirmed_alternative_mail",
         "good_conduct_certificate_valid",
         "echoed",
     ]
@@ -741,6 +959,17 @@ class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
         "has_key": "members.may_change_organizationals",
         "has_free_ticket_gym": "members.may_change_organizationals",
     }
+
+    @admin.display(description=_("Alternative email confirmed"))
+    def display_confirmed_alternative_mail(self, obj):
+        if not obj.alternative_email:
+            return "-"
+        icon = "yes" if obj.confirmed_alternative_mail else "no"
+        return format_html(
+            '<img src="/static/admin/img/icon-{}.svg" alt="{}">',
+            icon,
+            obj.confirmed_alternative_mail,
+        )
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -808,44 +1037,22 @@ class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
 
     confirm.short_description = _("Confirm selected registrations")
 
-    def get_urls(self):
-        urls = super().get_urls()
-
-        def wrap(view):
-            def wrapper(*args, **kwargs):
-                return self.admin_site.admin_view(view)(*args, **kwargs)
-
-            wrapper.model_admin = self
-            return update_wrapper(wrapper, view)
-
-        custom_urls = [
-            path(
-                "<path:object_id>/demote/",
-                wrap(self.demote_to_waiter_view),
-                name="{}_{}_demote".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
-                "<path:object_id>/request_registration_form/",
-                wrap(self.request_registration_form_view),
-                name="{}_{}_request_registration_form".format(
-                    self.opts.app_label, self.opts.model_name
-                ),
-            ),
-        ]
-        return custom_urls + urls
-
     def demote_to_waiter_action(self, request, queryset):
         return self.demote_to_waiter_view(request, queryset)
 
     demote_to_waiter_action.short_description = _("Demote selected registrations to waiters.")
 
-    def demote_to_waiter_view(self, request, object_id):
-        if type(object_id) is str:
-            member = MemberUnconfirmedProxy.objects.get(pk=object_id)
-            queryset = [member]
+    @extra_button(
+        _("Demote to waiter"),
+        url_name="demote",
+        documentation_url="user_manual/waitinglist.html",
+    )
+    def demote_to_waiter_view(self, request, member_or_queryset):
+        if isinstance(member_or_queryset, MemberUnconfirmedProxy):
+            queryset = [member_or_queryset]
             form = None
         else:
-            queryset = object_id
+            queryset = member_or_queryset
             form = DemoteToWaiterForm(
                 initial={"_selected_action": queryset.values_list("id", flat=True)}
             )
@@ -857,6 +1064,7 @@ class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
         context = dict(
             self.admin_site.each_context(request),
             title=_("Demote member to waiter"),
+            view_header=_("Demote to waiter"),
             opts=self.opts,
             queryset=queryset,
             form=form,
@@ -870,7 +1078,10 @@ class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
                 request, _("Successfully demoted %(name)s to waiter.") % {"name": member.name}
             )
 
-    @decorate_admin_view(MemberUnconfirmedProxy)
+    @extra_button(
+        _("Request registration form"),
+        documentation_url="user_manual/waitinglist.html",
+    )
     def request_registration_form_view(self, request, member):
         if "apply" in request.POST:
             member.request_registration_form()
@@ -883,8 +1094,10 @@ class MemberUnconfirmedAdmin(CommonAdminMixin, admin.ModelAdmin):
         context = dict(
             self.admin_site.each_context(request),
             title=_("Request upload registration form"),
+            view_header=_("Request registration form"),
             opts=self.opts,
             member=member,
+            object=member,
         )
         return render(request, "admin/request_registration_form.html", context=context)
 
@@ -917,8 +1130,8 @@ class WaiterInviteTextForm(forms.Form):
 
 class InvitationToGroupAdmin(CommonAdminInlineMixin, admin.TabularInline):
     model = InvitationToGroup
-    fields = ["group", "date", "status"]
-    readonly_fields = ["group", "date", "status"]
+    fields = ["group", "date", "status", "confirmed_at"]
+    readonly_fields = ["group", "date", "status", "confirmed_at"]
     extra = 0
     can_delete = False
 
@@ -951,14 +1164,37 @@ class InvitedToGroupFilter(admin.SimpleListFilter):
         pk = self.value()
         if not pk:
             return queryset
+        # Confirmed invitations do not expire, see ``InvitationToGroup.is_expired``.
+        not_expired = Q(invitationtogroup__date__gte=InvitationToGroup.expiry_cutoff()) | Q(
+            invitationtogroup__confirmed_at__isnull=False
+        )
         return queryset.filter(
+            not_expired,
             invitationtogroup__group__pk=pk,
             invitationtogroup__rejected=False,
-            invitationtogroup__date__gt=(timezone.now() - timezone.timedelta(days=30)).date(),
         ).distinct()
 
 
-class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
+class ConfirmedInvitationToGroupFilter(admin.SimpleListFilter):
+    title = _("Confirmed group invitation for group")
+    parameter_name = "confirmed_group_invitation"
+
+    def lookups(self, request, model_admin):
+        return [(g.pk, g.name) for g in Group.objects.all()]
+
+    def queryset(self, request, queryset):
+        pk = self.value()
+        if not pk:
+            return queryset
+        return queryset.filter(
+            invitationtogroup__group__pk=pk,
+            invitationtogroup__rejected=False,
+            invitationtogroup__confirmed_at__isnull=False,
+        ).distinct()
+
+
+class MemberWaitingListAdmin(ExtraButtonsMixin, CommonAdminMixin, admin.ModelAdmin):
+    documentation_url = "user_manual/waitinglist.html"
     fields = [
         "prename",
         "lastname",
@@ -982,7 +1218,13 @@ class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
         "sent_reminders",
     )
     search_fields = ("prename", "lastname", "email")
-    list_filter = ["confirmed_mail", InvitedToGroupFilter, AgeFilter, "gender"]
+    list_filter = [
+        "confirmed_mail",
+        InvitedToGroupFilter,
+        ConfirmedInvitationToGroupFilter,
+        AgeFilter,
+        "gender",
+    ]
     actions = [
         "ask_for_registration_action",
         "ask_for_wait_confirmation",
@@ -1024,7 +1266,7 @@ class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
         if "_invite" in request.POST:
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_invite".format(waiter._meta.app_label, waiter._meta.model_name),
+                    f"admin:{waiter._meta.app_label}_{waiter._meta.model_name}_invite",
                     args=(waiter.pk,),
                 )
             )
@@ -1055,25 +1297,6 @@ class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
     )
     request_required_mail_confirmation.allowed_permissions = ("action",)
 
-    def get_urls(self):
-        urls = super().get_urls()
-
-        def wrap(view):
-            def wrapper(*args, **kwargs):
-                return self.admin_site.admin_view(view)(*args, **kwargs)
-
-            wrapper.model_admin = self
-            return update_wrapper(wrapper, view)
-
-        custom_urls = [
-            path(
-                "<path:object_id>/invite/",
-                wrap(self.invite_view),
-                name="{}_{}_invite".format(self.opts.app_label, self.opts.model_name),
-            ),
-        ]
-        return custom_urls + urls
-
     def get_queryset(self, request):
         now = timezone.now()
         age_expr = ExpressionWrapper(
@@ -1100,18 +1323,19 @@ class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
     ask_for_registration_action.short_description = _("Offer waiter a place in a group.")
     ask_for_registration_action.allowed_permissions = ("action",)
 
-    def invite_view(self, request, object_id):
-        if type(object_id) is str:
-            try:
-                waiter = MemberWaitingList.objects.get(pk=object_id)
-            except MemberWaitingList.DoesNotExist:
-                messages.error(request, _("A waiter with this ID does not exist."))
-                return HttpResponseRedirect(reverse("admin:members_memberwaitinglist_changelist"))
+    @extra_button(
+        _("Invite to group"),
+        permission="members.change_global_memberwaitinglist",
+        documentation_url="user_manual/waitinglist.html",
+    )
+    def invite_view(self, request, waiter_or_queryset):
+        if isinstance(waiter_or_queryset, MemberWaitingList):
+            waiter = waiter_or_queryset
             queryset = [waiter]
             id_list = [waiter.pk]
         else:
             waiter = None
-            queryset = object_id
+            queryset = waiter_or_queryset
             id_list = queryset.values_list("id", flat=True)
 
         if "apply" in request.POST:
@@ -1135,6 +1359,7 @@ class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
             context = dict(
                 self.admin_site.each_context(request),
                 title=_("Select group for invitation"),
+                view_header=_("Invite to group"),
                 opts=self.opts,
                 group=group,
                 queryset=queryset,
@@ -1174,20 +1399,19 @@ class MemberWaitingListAdmin(CommonAdminMixin, admin.ModelAdmin):
             if waiter:
                 return HttpResponseRedirect(
                     reverse(
-                        "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                        args=(object_id,),
+                        f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
+                        args=(waiter.pk,),
                     )
                 )
             else:
                 return HttpResponseRedirect(
-                    reverse(
-                        "admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name)
-                    )
+                    reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
                 )
 
         context = dict(
             self.admin_site.each_context(request),
             title=_("Select group for invitation"),
+            view_header=_("Invite to group"),
             opts=self.opts,
             queryset=queryset,
             form=WaiterInviteForm(initial={"_selected_action": id_list}),
@@ -1204,7 +1428,7 @@ class RegistrationPasswordInline(admin.TabularInline):
 
 class GroupAdminForm(forms.ModelForm):
     name = forms.RegexField(
-        regex=r"^{pattern}+$".format(pattern=settings.STARTPAGE_URL_NAME_PATTERN),
+        regex=rf"^{settings.STARTPAGE_URL_NAME_PATTERN}+$",
         label=_("name"),
         error_messages={
             "invalid": _(
@@ -1227,13 +1451,13 @@ class GroupAdmin(admin.ModelAdmin):
     fields = [
         "name",
         "description",
-        "year_from",
-        "year_to",
         "leiters",
-        "contact_email",
         "show_website",
-        "weekday",
-        ("start_time", "end_time"),
+        ("year_from", "year_to", "show_website_year"),
+        ("contact_email", "show_website_contact_email"),
+        ("weekday", "show_website_weekday"),
+        ("start_time", "end_time", "show_website_time"),
+        "show_website_registration",
     ]
     form = GroupAdminForm
     list_display = ("name", "year_from", "year_to")
@@ -1265,7 +1489,7 @@ class GroupAdmin(admin.ModelAdmin):
         if not request.user.has_perm("members.view_group"):
             messages.error(request, _("You are not allowed to create a group overview."))
             return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
             )
 
         ensure_media_dir()
@@ -1278,7 +1502,16 @@ class GroupAdmin(admin.ModelAdmin):
         if not request.user.has_perm("members.view_group"):
             messages.error(request, _("You are not allowed to create a group checklist."))
             return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
+            )
+
+        groups = self.model.objects.filter(show_website=True)
+        if not groups.exists():
+            # Without them pdflatex has nothing to typeset and quietly writes a
+            # zero-byte PDF instead of failing (see ``members.pdf``).
+            messages.error(request, NO_PUBLIC_GROUPS)
+            return HttpResponseRedirect(
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
             )
 
         ensure_media_dir()
@@ -1286,7 +1519,7 @@ class GroupAdmin(admin.ModelAdmin):
         n_members = settings.GROUP_CHECKLIST_N_MEMBERS
 
         context = {
-            "groups": self.model.objects.filter(show_website=True),
+            "groups": groups,
             "settings": settings,
             "week_range": range(n_weeks),
             "member_range": range(n_members),
@@ -1339,43 +1572,81 @@ class BillOnExcursionInline(CommonAdminInlineMixin, admin.TabularInline):
 
 
 class StatementOnListForm(forms.ModelForm):
+    """The answers an excursion's statement carries, as its rules ask for them.
+
+    This was a ``ModelForm`` over four columns — the price per night and three
+    recipients — with the eligible youth leaders assigned into three querysets
+    by hand. It is now derived: :func:`finance.inputs.declarations` says which
+    questions this statement's ruleset asks, :func:`finance.inputs.form_field`
+    turns each into a field with its own domain, and
+    :func:`finance.inputs.clean_value` checks what comes back against the
+    declaration it belongs to. The two messages this form used to raise itself
+    come from there now, which is why the wording is unchanged.
+
+    The fields are not on the class, because which fields there are depends on
+    the excursion. :func:`statement_answer_form` builds a subclass per request
+    whose declared fields are this statement's questions, which is what the
+    admin's fieldsets need: a field it cannot find in ``declared_fields`` it
+    refuses to render.
     """
-    Form to edit a statement attached to an excursion. This is used in an inline on
-    the excursion admin.
-    """
+
+    #: The declarations this form's fields were built from, in order.
+    answer_declarations = ()
+
+    class Meta:
+        model = StatementOnExcursionProxy
+        fields = []
 
     def __init__(self, *args, **kwargs):
         excursion = kwargs.pop("parent_obj")
         super().__init__(*args, **kwargs)
-        # only allow youth leaders of this excursion to be selected as recipients
-        # of subsidies and allowance
-        self.fields["allowance_to"].queryset = excursion.jugendleiter.all()
-        self.fields["subsidy_to"].queryset = excursion.jugendleiter.all()
-        self.fields["ljp_to"].queryset = excursion.jugendleiter.all()
-
-    class Meta:
-        model = StatementOnExcursionProxy
-        fields = ["night_cost", "allowance_to", "subsidy_to", "ljp_to"]
+        # A statement being added through the inline has no excursion yet, and
+        # every domain is derived from one. The formset assigns it on save; the
+        # form needs it now, to show whom the rules offer.
+        if self.instance.excursion_id is None:
+            self.instance.excursion = excursion
+        carried = self.instance.answers
+        for declaration in self.answer_declarations:
+            self.initial.setdefault(declaration.key, carried.get(declaration.key))
+        self.answers = {}
 
     def clean(self):
-        """Check if the `allowance_to` and `subsidy_to` fields are compatible with
-        the total number of approved youth leaders."""
-        allowance_to = self.cleaned_data.get("allowance_to")
-        excursion = self.cleaned_data.get("excursion")
-        if allowance_to is None:
-            return
-        if allowance_to.count() > excursion.approved_staff_count:
-            raise ValidationError(
-                {
-                    "allowance_to": _(
-                        "This excursion only has up to %(approved_count)s approved youth leaders, but you listed %(entered_count)s."
-                    )
-                    % {
-                        "approved_count": str(excursion.approved_staff_count),
-                        "entered_count": str(allowance_to.count()),
-                    },
-                }
-            )
+        """Every answer against its own declaration, all of them before any.
+
+        A field-keyed error, so "this excursion only has up to two approved
+        youth leaders" appears under the answer it is about, as it did when
+        this form raised it itself.
+        """
+        cleaned = super().clean()
+        answers = {}
+        for declaration in self.answer_declarations:
+            if declaration.key in self.errors:
+                continue
+            try:
+                answers[declaration.key] = clean_value(declaration, cleaned.get(declaration.key))
+            except ValidationError as problem:
+                self.add_error(declaration.key, problem)
+        self.answers = answers
+        return cleaned
+
+    def save(self, commit=True):
+        self.instance.inputs = dict(self.instance.answers, **stored_answers(self.answers))
+        return super().save(commit=commit)
+
+
+def statement_answer_form(statement):
+    """A :class:`StatementOnListForm` subclass with ``statement``'s questions.
+
+    Built per request rather than per class, because the questions are the
+    ruleset's and the domains are the trip's.
+    """
+    declared = declarations(statement)
+    fields = {declaration.key: form_field(declaration) for declaration in declared}
+    return type(
+        "DerivedStatementOnListForm",
+        (StatementOnListForm,),
+        dict(fields, answer_declarations=tuple(declared)),
+    )
 
 
 class StatementOnListInline(CommonAdminInlineMixin, nested_admin.NestedStackedInline):
@@ -1385,11 +1656,24 @@ class StatementOnListInline(CommonAdminInlineMixin, nested_admin.NestedStackedIn
         "Please list here all expenses in relation with this excursion and upload relevant bills. These have to be permanently stored for the application of LJP contributions. The short descriptions are used in the seminar report cost overview (possible descriptions are e.g. food, material, etc.)."
     )
     sortable_options = []
-    fields = ["night_cost", "allowance_to", "subsidy_to", "ljp_to"]
     inlines = [BillOnExcursionInline]
     form = StatementOnListForm
 
+    def _asked_of(self, obj):
+        """The statement the questions are asked of: this trip's, or a draft."""
+        statement = getattr(obj, "statement", None) if obj is not None else None
+        return statement if statement is not None else Statement(excursion=obj)
+
+    def get_fields(self, request, obj=None):
+        """The declaration keys, which is what the derived form's fields are."""
+        return [
+            declaration.key
+            for declaration in declarations(self._asked_of(obj))
+            if self.may_view_field(declaration.key, request, obj)
+        ]
+
     def get_formset(self, request, obj=None, **kwargs):
+        kwargs["form"] = statement_answer_form(self._asked_of(obj))
         BaseFormSet = kwargs.pop("formset", self.formset)
 
         class CustomFormSet(BaseFormSet):
@@ -1409,6 +1693,37 @@ class InterventionOnLJPInline(CommonAdminInlineMixin, admin.TabularInline):
     formfield_overrides = {TextField: {"widget": Textarea(attrs={"rows": 1, "cols": 80})}}
 
 
+class LJPProposalForm(forms.ModelForm):
+    """Custom form for the `LJPOnListInline` with validation rules"""
+
+    class Meta:
+        model = LJPProposal
+        exclude = []
+
+    def clean(self):
+        cleaned_data = super().clean()
+        goal = cleaned_data.get("goal")
+        category = cleaned_data.get("category")
+
+        if goal is not None and category is not None:
+            # LJP_QUALIFICATION can only combine with LJP_STAFF_TRAINING
+            if goal == LJPProposal.LJP_QUALIFICATION:
+                if category != LJPProposal.LJP_STAFF_TRAINING:
+                    raise ValidationError(
+                        _(
+                            "The learning goal 'Qualification' can only be combined with the category 'Staff training'."
+                        )
+                    )
+            # All other goals can only combine with LJP_EDUCATIONAL (category=2)
+            else:
+                if category != LJPProposal.LJP_EDUCATIONAL:
+                    raise ValidationError(
+                        _(
+                            "The learning goals 'Participation', 'Personality development', and 'Environment' can only be combined with the category 'Educational programme'."
+                        )
+                    )
+
+
 class LJPOnListInline(CommonAdminInlineMixin, nested_admin.NestedStackedInline):
     model = LJPProposal
     extra = 1
@@ -1417,6 +1732,29 @@ class LJPOnListInline(CommonAdminInlineMixin, nested_admin.NestedStackedInline):
     )
     sortable_options = []
     inlines = [InterventionOnLJPInline]
+    form = LJPProposalForm
+
+
+class MemberOnListInlineForm(forms.ModelForm):
+    """Custom form for the `MemberOnListInline`"""
+
+    class Meta:
+        model = NewMemberOnList
+        exclude = []
+
+    def __init__(self, *args, **kwargs):
+        prefilled = kwargs.pop("prefilled", False)
+        super().__init__(*args, **kwargs)
+        # If prefilled is set, the inline received initial data.
+        # We need to override the `has_changed` method of the `member` field, otherwise
+        # the prefilled data is not saved.
+        if prefilled:
+            member_field = self.fields["member"]
+
+            def new_has_changed(self, data):
+                return data != ""
+
+            member_field.has_changed = new_has_changed
 
 
 class MemberOnListInline(CommonAdminInlineMixin, GenericTabularInline):
@@ -1428,6 +1766,7 @@ class MemberOnListInline(CommonAdminInlineMixin, GenericTabularInline):
     formfield_overrides = {TextField: {"widget": Textarea(attrs={"rows": 1, "cols": 40})}}
     sortable_options = []
     template = "admin/members/freizeit/memberonlistinline.html"
+    form = MemberOnListInlineForm
 
     def people_count(self, obj):
         if isinstance(obj, Freizeit):
@@ -1469,54 +1808,33 @@ class MemberOnListInline(CommonAdminInlineMixin, GenericTabularInline):
         # If we have initial data, create a wrapped formset class that uses it
         if initial_data:
             original_init = FormSet.__init__
+            original_get_form_kwargs = FormSet.get_form_kwargs
 
             def new_init(self, *args, **init_kwargs):
                 if "initial" not in init_kwargs:
                     init_kwargs["initial"] = initial_data
                 original_init(self, *args, **init_kwargs)
 
+            def new_get_form_kwargs(self, index):
+                # we pass the prefilled kwarg to the `MemberOnListInlineForm`
+                kwargs = original_get_form_kwargs(self, index)
+                kwargs["prefilled"] = True
+                return kwargs
+
             FormSet.__init__ = new_init
+            FormSet.get_form_kwargs = new_get_form_kwargs
 
         return FormSet
 
 
-class MemberNoteListAdmin(admin.ModelAdmin):
+class MemberNoteListAdmin(ExtraButtonsMixin, admin.ModelAdmin):
     inlines = [MemberOnListInline]
     list_display = ["__str__", "date"]
     search_fields = ("name",)
     ordering = ("-date",)
-    actions = ["summary"]
 
-    def get_urls(self):
-        urls = super().get_urls()
-
-        def wrap(view):
-            def wrapper(*args, **kwargs):
-                return self.admin_site.admin_view(view)(*args, **kwargs)
-
-            wrapper.model_admin = self
-            return update_wrapper(wrapper, view)
-
-        custom_urls = [
-            path(
-                "<path:object_id>/action/",
-                wrap(self.action_view),
-                name="{}_{}_action".format(self.opts.app_label, self.opts.model_name),
-            ),
-        ]
-        return custom_urls + urls
-
-    def action_view(self, request, object_id):
-        if "summary" in request.POST:
-            return self.summary(request, [MemberNoteList.objects.get(pk=object_id)])
-        return HttpResponseRedirect(
-            reverse(
-                "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                args=(object_id,),
-            )
-        )
-
-    def may_view_notelist(self, request, memberlist):
+    @staticmethod
+    def may_view_notelist(request, memberlist):
         return request.user.has_perm("members.view_global_member") or (
             hasattr(request.user, "member")
             and all(
@@ -1524,21 +1842,14 @@ class MemberNoteListAdmin(admin.ModelAdmin):
             )
         )
 
-    def not_allowed_view(self, request, memberlist):
-        messages.error(
-            request,
-            _("You are not allowed to view all members on note list %(name)s.")
-            % {"name": memberlist.title},
-        )
-        return HttpResponseRedirect(
-            reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
-        )
-
-    def summary(self, request, queryset):
-        # this ensures legacy compatibilty
-        memberlist = queryset[0]
-        if not self.may_view_notelist(request, memberlist):
-            return self.not_allowed_view(request, memberlist)
+    @extra_button(
+        _("Generate PDF summary"),
+        url_name="summary",
+        method="POST",
+        target="_blank",
+        permission=may_view_notelist.__func__,
+    )
+    def summary(self, request, memberlist):
         context = dict(memberlist=memberlist, settings=settings)
         return render_tex(
             f"{memberlist.title}_Zusammenfassung",
@@ -1565,7 +1876,7 @@ def decorate_download(fun):
         except Freizeit.DoesNotExist:
             messages.error(request, _("Excursion not found."))
             return HttpResponseRedirect(
-                reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
+                reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
             )
         if not self.may_view_excursion(request, memberlist):
             return self.not_allowed_view(request, memberlist)
@@ -1576,7 +1887,7 @@ def decorate_download(fun):
             )
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
                     args=(memberlist.pk,),
                 )
             )
@@ -1585,13 +1896,32 @@ def decorate_download(fun):
     return aux
 
 
-class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
+class ParticipantFilter(admin.SimpleListFilter):
+    """
+    List filter on excursions: Returns excursions that the given member participated in.
+    """
+
+    title = _("Has participant")
+    parameter_name = "has_participant"
+
+    def lookups(self, request, model_admin):
+        return [(m.pk, m.name) for m in Member.objects.all()]
+
+    def queryset(self, request, queryset):
+        pk = self.value()
+        if not pk:
+            return queryset
+        return queryset.filter(Q(membersonlist__member__pk=pk) | Q(jugendleiter__pk=pk)).distinct()
+
+
+class FreizeitAdmin(ExtraButtonsMixin, CommonAdminMixin, nested_admin.NestedModelAdmin):
+    documentation_url = "user_manual/excursions.html"
     # inlines = [MemberOnListInline, LJPOnListInline, StatementOnListInline]
     form = FreizeitAdminForm
     list_display = ["__str__", "date", "place", "approved"]
     search_fields = ("name",)
     ordering = ("-date",)
-    list_filter = ["groups", "approved"]
+    list_filter = [ParticipantFilter, "groups", "approved"]
     view_on_site = False
     fieldsets = (
         (
@@ -1607,12 +1937,11 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
                     "description",
                     "groups",
                     "jugendleiter",
-                    "approved_extra_youth_leader_count",
+                    "activity",
+                    "difficulty",
                     "tour_type",
                     "tour_approach",
                     "kilometers_traveled",
-                    "activity",
-                    "difficulty",
                 ),
                 "description": _(
                     "General information on your excursion. These are partly relevant for the amount of financial compensation (means of transport, travel distance, etc.)."
@@ -1622,7 +1951,7 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
         (
             _("Approval"),
             {
-                "fields": ("approved", "approval_comments"),
+                "fields": ("approved", "approval_comments", "approved_extra_youth_leader_count"),
                 "description": _(
                     "Information on the approval status of this excursion. Everything here is not editable by standard users."
                 ),
@@ -1658,7 +1987,8 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
             obj.statement.save()
         super().save_model(request, obj, form, change)
 
-    def may_view_excursion(self, request, memberlist):
+    @staticmethod
+    def may_view_excursion(request, memberlist):
         return request.user.has_perm("members.view_global_member") or (
             hasattr(request.user, "member")
             and all(
@@ -1673,25 +2003,29 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
             % {"name": memberlist.name},
         )
         return HttpResponseRedirect(
-            reverse("admin:{}_{}_changelist".format(self.opts.app_label, self.opts.model_name))
+            reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
         )
 
+    @extra_button(
+        _("Generate crisis intervention list"),
+        method="POST",
+        target="_blank",
+        permission=may_view_excursion.__func__,
+    )
     def crisis_intervention_list(self, request, memberlist):
-        if not self.may_view_excursion(request, memberlist):
-            return self.not_allowed_view(request, memberlist)
-        context = dict(memberlist=memberlist, settings=settings)
-        return render_tex(
-            f"{memberlist.code}_{memberlist.name}_Krisenliste",
-            "members/crisis_intervention_list.tex",
-            context,
-            date=memberlist.date,
-        )
+        # Generate PDF using the same method the automatic send uses
+        return memberlist.crisis_intervention_list_pdf()
 
     crisis_intervention_list.short_description = _("Generate crisis intervention list")
 
+    @extra_button(
+        _("Generate overview"),
+        url_name="notes_list",
+        method="POST",
+        target="_blank",
+        permission=may_view_excursion.__func__,
+    )
     def notes_list(self, request, memberlist):
-        if not self.may_view_excursion(request, memberlist):
-            return self.not_allowed_view(request, memberlist)
         people, skills = memberlist.skill_summary
         context = dict(memberlist=memberlist, people=people, skills=skills, settings=settings)
         return render_tex(
@@ -1730,9 +2064,45 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
             date=memberlist.date,
         )
 
+    @decorate_download
+    def download_ljp_proofs(self, request, memberlist):
+        if not hasattr(memberlist, "statement"):
+            messages.error(request, _("This excursion does not have a statement."))
+            return HttpResponseRedirect(
+                reverse(
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
+                    args=(memberlist.pk,),
+                )
+            )
+
+        statement = memberlist.statement
+        all_bills = list(statement.bill_set.all())
+
+        context = dict(
+            statement=statement,
+            excursion=memberlist,
+            all_bills=all_bills,
+            total_bills=statement.total_bills_theoretic,
+            total_allowance=statement.total_allowance,
+            total_theoretic=statement.total_theoretic,
+            allowance_to=statement.allowance_to,
+            allowance_per_yl=statement.allowance_per_yl,
+            settings=settings,
+        )
+
+        pdf_filename = f"{memberlist.code}_{memberlist.name}_LJP_Nachweis"
+        attachments = [bill.proof.path for bill in all_bills if bill.proof]
+        return render_tex_with_attachments(
+            pdf_filename, "finance/ljp_statement.tex", context, attachments
+        )
+
+    @extra_button(
+        _("Generate seminar report"),
+        method="POST",
+        permission=may_view_excursion.__func__,
+        documentation_url="user_manual/excursions.html",
+    )
     def seminar_report(self, request, memberlist):
-        if not self.may_view_excursion(request, memberlist):
-            return self.not_allowed_view(request, memberlist)
         if not hasattr(memberlist, "ljpproposal"):
             messages.error(
                 request,
@@ -1740,7 +2110,7 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
             )
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
                     args=(memberlist.pk,),
                 )
             )
@@ -1766,6 +2136,12 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
         )
         return render(request, "admin/generate_sjr_application.html", context=context)
 
+    @extra_button(
+        _("Generate SJR application"),
+        method="POST",
+        permission=may_view_excursion.__func__,
+        documentation_url="user_manual/excursions.html",
+    )
     def sjr_application(self, request, memberlist):
         if hasattr(memberlist, "statement"):
             attachment_names = [
@@ -1781,8 +2157,6 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
             attachment_paths = []
         attachments = zip(attachment_paths, attachment_names)
 
-        if not self.may_view_excursion(request, memberlist):
-            return self.not_allowed_view(request, memberlist)
         if "apply" in request.POST:
             form = GenerateSjrForm(request.POST, attachments=attachments)
             if not form.is_valid():
@@ -1811,12 +2185,18 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
 
     sjr_application.short_description = _("Generate SJR application")
 
+    @extra_button(
+        _("Finance overview"),
+        method="POST",
+        condition=lambda obj: hasattr(obj, "statement"),
+        documentation_url="user_manual/excursions.html",
+    )
     def finance_overview(self, request, memberlist):
         if not hasattr(memberlist, "statement"):
             messages.error(request, _("No statement found. Please add a statement and then retry."))
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
                     args=(memberlist.pk,),
                 )
             )
@@ -1830,7 +2210,7 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
                 )
                 return HttpResponseRedirect(
                     reverse(
-                        "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
+                        f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
                         args=(memberlist.pk,),
                     )
                 )
@@ -1844,7 +2224,7 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
                 )
                 return HttpResponseRedirect(
                     reverse(
-                        "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
+                        f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
                         args=(memberlist.pk,),
                     )
                 )
@@ -1858,7 +2238,7 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
             )
             return HttpResponseRedirect(
                 reverse(
-                    "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_change",
                     args=(memberlist.pk,),
                 )
             )
@@ -1874,6 +2254,7 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
         )
         return render(request, "admin/freizeit_finance_overview.html", context=context)
 
+    # TODO: can this be integrated into the extra_button's framework?
     def get_urls(self):
         urls = super().get_urls()
 
@@ -1886,49 +2267,27 @@ class FreizeitAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
 
         custom_urls = [
             path(
-                "<path:object_id>/action/",
-                wrap(self.action_view),
-                name="{}_{}_action".format(self.opts.app_label, self.opts.model_name),
-            ),
-            path(
                 "<path:object_id>/download/ljp_vbk",
                 wrap(self.download_seminar_vbk),
-                name="{}_{}_download_ljp_vbk".format(self.opts.app_label, self.opts.model_name),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_download_ljp_vbk",
             ),
             path(
                 "<path:object_id>/download/ljp_report_docx",
                 wrap(self.download_seminar_report_docx),
-                name="{}_{}_download_ljp_report_docx".format(
-                    self.opts.app_label, self.opts.model_name
-                ),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_download_ljp_report_docx",
             ),
             path(
                 "<path:object_id>/download/ljp_report_costs_and_participants",
                 wrap(self.download_seminar_report_costs_and_participants),
-                name="{}_{}_download_ljp_costs_participants".format(
-                    self.opts.app_label, self.opts.model_name
-                ),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_download_ljp_costs_participants",
+            ),
+            path(
+                "<path:object_id>/download/ljp_proofs",
+                wrap(self.download_ljp_proofs),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_download_ljp_proofs",
             ),
         ]
         return custom_urls + urls
-
-    def action_view(self, request, object_id):
-        if "sjr_application" in request.POST:
-            return self.sjr_application(request, Freizeit.objects.get(pk=object_id))
-        if "seminar_report" in request.POST:
-            return self.seminar_report(request, Freizeit.objects.get(pk=object_id))
-        if "notes_list" in request.POST:
-            return self.notes_list(request, Freizeit.objects.get(pk=object_id))
-        if "crisis_intervention_list" in request.POST:
-            return self.crisis_intervention_list(request, Freizeit.objects.get(pk=object_id))
-        if "finance_overview" in request.POST:
-            return self.finance_overview(request, Freizeit.objects.get(pk=object_id))
-        return HttpResponseRedirect(
-            reverse(
-                "admin:{}_{}_change".format(self.opts.app_label, self.opts.model_name),
-                args=(object_id,),
-            )
-        )
 
 
 class KlettertreffAdminForm(forms.ModelForm):
@@ -2000,6 +2359,7 @@ class MemberTrainingAdminForm(forms.ModelForm):
 
 
 class MemberTrainingAdmin(CommonAdminMixin, nested_admin.NestedModelAdmin):
+    documentation_url = "user_manual/training.html"
     form = MemberTrainingAdminForm
     list_display = [
         "title",

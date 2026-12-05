@@ -1,13 +1,78 @@
 import re
+from functools import wraps
 from urllib.parse import quote
 
 from django.conf import settings
 from django.contrib import admin
-from django.contrib.admin.views.decorators import staff_member_required
+from django.contrib.auth.views import LoginView
+from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import PermissionDenied
+from django.http import Http404
 from django.http import HttpResponse
+from django.http import HttpResponseRedirect
 from django.shortcuts import render
+from django.urls import reverse
 from django.views.static import serve
+from logindata import two_factor
+from logindata.login_views import begin_second_step
 from startpage.models import Link
+
+
+class BuiltinLoginView(LoginView):
+    """Django's own login form, served only where no identity provider exists.
+
+    The OAuth2 authorization endpoint sends an anonymous visitor to
+    ``settings.LOGIN_URL``, and the admin's login is no use there: it lives
+    under ``/kompass``, which the new frontend's router owns on its domain, and
+    anything inside ``i18n_patterns`` is answered with a locale redirect into
+    that router. So this form stands in — but only where sign-in is not already
+    handled by a provider.
+
+    Where OIDC is configured this must not exist at all: ``ModelBackend`` is
+    always in ``AUTHENTICATION_BACKENDS``, so a reachable password form would be
+    a way around the provider's MFA and deprovisioning for anyone still holding
+    a local password. The check is here rather than in the urlconf so it is
+    decided per request, which is both testable in either mode and impossible to
+    leave behind by editing a route.
+    """
+
+    def dispatch(self, request, *args, **kwargs):
+        if settings.OIDC_ENABLED:
+            raise Http404("No local login form where an identity provider is configured.")
+        return super().dispatch(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        # The password alone does not log in a user with a second factor: the
+        # session only notes them as half way, and the second step logs them in.
+        # One who must have a factor and has none sets one up first instead.
+        user = form.get_user()
+        if two_factor.enabled_for(user):
+            begin_second_step(self.request, user, self.get_success_url())
+            return HttpResponseRedirect(reverse("login-two-factor"))
+        if two_factor.mandatory_for(user):
+            begin_second_step(
+                self.request, user, self.get_success_url(), settings.TWO_FACTOR_SETUP_SECONDS
+            )
+            return HttpResponseRedirect(reverse("login-two-factor-setup"))
+        return super().form_valid(form)
+
+
+def superuser_only(view):
+    """Answer 403 to a signed-in user who is not a superuser.
+
+    Wraps django-oauth-toolkit's application management views, which on their
+    own let any signed-in user register an OAuth2 client — with the password
+    grant or any redirect URI. An anonymous visitor is passed through to the
+    view, whose ``LoginRequiredMixin`` sends them to sign in first.
+    """
+
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        if request.user.is_authenticated and not request.user.is_superuser:
+            raise PermissionDenied
+        return view(request, *args, **kwargs)
+
+    return wrapped
 
 
 def media_unprotected(request, path):
@@ -22,8 +87,15 @@ def media_unprotected(request, path):
     return response
 
 
-@staff_member_required
 def media_protected(request, path):
+    # The same test ``@staff_member_required`` makes, but redirecting at
+    # ``LOGIN_URL`` rather than ``admin:login``. The admin's login lives under
+    # ``/kompass``, which the new frontend's router owns on its domain — a
+    # protected file requested there would otherwise bounce to a URL that
+    # renders that router instead of asking anyone to sign in.
+    user = request.user
+    if not (user.is_authenticated and user.is_active and user.is_staff):
+        return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
     return media_unprotected(request, path)
 
 
@@ -32,6 +104,12 @@ def media_access(request, path):
         return media_unprotected(request, path)
     else:
         return media_protected(request, path)
+
+
+_APP_DOCUMENTATION_URLS = {
+    "members": "user_manual/members.html",
+    "finance": "user_manual/finance.html",
+}
 
 
 def custom_admin_view(request):
@@ -44,8 +122,20 @@ def custom_admin_view(request):
         "site_header": admin.site.site_header,
         "site_title": admin.site.site_title,
         "external_links": Link.objects.all(),
+        "documentation_url": "user_manual/getstarted.html",
     }
     return render(request, "admin/index.html", context)
 
 
+_original_app_index = admin.site.__class__.app_index
+
+
+def custom_app_index(request, app_label):
+    extra_context = {}
+    if app_label in _APP_DOCUMENTATION_URLS:
+        extra_context["documentation_url"] = _APP_DOCUMENTATION_URLS[app_label]
+    return _original_app_index(admin.site, request, app_label, extra_context)
+
+
 admin.site.index = custom_admin_view
+admin.site.app_index = custom_app_index

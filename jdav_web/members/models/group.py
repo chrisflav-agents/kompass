@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.urls import NoReverseMatch
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from mailer.mailutils import prepend_base_url
@@ -33,6 +34,19 @@ class Group(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
     )
+    show_website_year = models.BooleanField(
+        verbose_name=_("show year range on website"), default=False
+    )
+    show_website_weekday = models.BooleanField(
+        verbose_name=_("show weekday on website"), default=False
+    )
+    show_website_time = models.BooleanField(verbose_name=_("show time on website"), default=False)
+    show_website_contact_email = models.BooleanField(
+        verbose_name=_("show contact email on website"), default=False
+    )
+    show_website_registration = models.BooleanField(
+        verbose_name=_("show registration link on website"), default=False
+    )
 
     def __str__(self):
         """String representation"""
@@ -61,8 +75,27 @@ class Group(models.Model):
         else:
             return ""
 
+    def get_weekday_display_info(self):
+        if self.weekday is not None:
+            # str() forces the gettext_lazy proxy to a real string; pydantic
+            # (used by the public API schema) rejects the bare proxy → HTTP 500.
+            return str(WEEKDAYS[self.weekday][1])
+        return ""
+
+    def get_time_slot_info(self):
+        if self.start_time and self.end_time:
+            return "{} – {}".format(
+                self.start_time.strftime("%H:%M"),
+                self.end_time.strftime("%H:%M"),
+            )
+        return ""
+
     def has_age_info(self):
         return self.year_from and self.year_to
+
+    def has_registration_password(self):
+        # Through the reverse manager, so a prefetched list answers from cache.
+        return self.registrationpassword_set.exists()
 
     def get_age_info(self):
         if self.has_age_info():
@@ -72,12 +105,16 @@ class Group(models.Model):
     def get_invitation_text_template(self):
         """The text template used to invite waiters to this group. This contains
         placeholders for the name of the waiter and personalized links."""
+        group_link = ""
         if self.show_website:
-            group_link = "({url}) ".format(
-                url=prepend_base_url(reverse("startpage:gruppe_detail", args=[self.name]))
-            )
-        else:
-            group_link = ""
+            # With [startpage] redirect_url set, the public group pages aren't
+            # routed at all; the invitation then simply goes without the link.
+            try:
+                url = reverse("startpage:gruppe_detail", args=[self.name])
+            except NoReverseMatch:
+                pass
+            else:
+                group_link = "({url}) ".format(url=prepend_base_url(url))
         if self.has_time_info():
             group_time = self.get_time_info()
         else:
