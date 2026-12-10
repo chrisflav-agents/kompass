@@ -10,6 +10,7 @@ import os
 import subprocess
 import types
 import uuid
+from contextlib import contextmanager
 from io import BytesIO
 from unittest import mock
 
@@ -19,6 +20,7 @@ from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.utils import timezone
 from members.models import DIVERSE
 from members.models import Member
@@ -178,6 +180,39 @@ class ApiTestMixin:
                 scope=API_SCOPE,
             )
         return {"HTTP_AUTHORIZATION": f"Bearer {tokens[user.pk].token}"}
+
+    def call(self, method, path, user=None, data=None, **headers):
+        """Send ``method`` (``"get"``, ``"post"``, ...) to ``path``, as ``user`` if given.
+
+        ``data`` is the query of a GET and the JSON body of any other method.
+        """
+        if user is not None:
+            headers.update(self.auth(user))
+        if data is not None:
+            headers["data"] = data
+            if method != "get":
+                headers["content_type"] = "application/json"
+        return getattr(self.client, method)(path, **headers)
+
+    def assertStatus(self, response, status):
+        """Assert the status of ``response``, showing its body if it differs."""
+        self.assertEqual(response.status_code, status, body(response))
+        return response
+
+
+@contextmanager
+def isolated_subtest(test, **params):
+    """``test.subTest(**params)`` whose database writes are rolled back when it ends.
+
+    For a table whose rows write: each row starts from the same database as the first.
+    Objects held in memory are not reset, and API tokens made in a row go with it.
+    """
+    try:
+        with test.subTest(**params), transaction.atomic():
+            yield
+            transaction.set_rollback(True)
+    finally:
+        test.__dict__.pop("_api_tokens", None)
 
 
 class hybridmethod:
