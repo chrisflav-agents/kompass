@@ -14,76 +14,44 @@ from members.templatetags.tex_extras import time_short
 
 
 class TexExtrasTestCase(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.test_date = date(2024, 3, 15)
-        cls.test_datetime = datetime(2024, 3, 15, 14, 30)
-        cls.test_list = ["a", "b", "c"]
+    """Input/output rows for the small pure functions behind the LaTeX templates."""
 
-    def test_index_valid_position(self):
-        result = index(self.test_list, 1)
-        self.assertEqual(result, "b")
-
-    def test_index_invalid_position(self):
-        result = index(self.test_list, 5)
-        self.assertEqual(result, "")
-
-    def test_index_type_error(self):
-        result = index(123, 1)
-        self.assertEqual(result, "")
-
-    def test_esc_lines(self):
-        result = esc_lines("Seile & Gurte\nKnoten_kunde\r\n100%")
-        self.assertEqual(result, "Seile \\& Gurte\\par Knoten\\_kunde\\par 100\\%")
-
-    def test_date_short(self):
-        result = date_short(self.test_date)
-        self.assertEqual(result, "15.03.24")
-
-    def test_date_vs(self):
-        result = date_vs(self.test_date)
-        self.assertEqual(result, "15.03.")
-
-    def test_time_short(self):
-        result = time_short(self.test_datetime)
-        self.assertEqual(result, "14:30")
-
-    def test_add_with_days(self):
-        result = add(self.test_date, 5)
-        self.assertEqual(result, date(2024, 3, 20))
-
-    def test_add_without_days(self):
-        result = add(self.test_date, None)
-        self.assertEqual(result, self.test_date)
-
-    def test_plus_with_second_number(self):
-        result = plus(10, 5)
-        self.assertEqual(result, 15)
-
-    def test_plus_without_second_number(self):
-        result = plus(10, None)
-        self.assertEqual(result, 10)
+    def test_functions(self):
+        test_date = date(2024, 3, 15)
+        test_datetime = datetime(2024, 3, 15, 14, 30)
+        test_list = ["a", "b", "c"]
+        cases = [
+            (index, (test_list, 1), "b"),
+            (index, (test_list, 5), ""),
+            (index, (123, 1), ""),
+            (esc_lines, ("Seile & Gurte\nKnoten_kunde\r\n100%",),
+             "Seile \\& Gurte\\par Knoten\\_kunde\\par 100\\%"),
+            (date_short, (test_date,), "15.03.24"),
+            (date_vs, (test_date,), "15.03."),
+            (time_short, (test_datetime,), "14:30"),
+            (add, (test_date, 5), date(2024, 3, 20)),
+            (add, (test_date, None), test_date),
+            (plus, (10, 5), 15),
+            (plus, (10, None), 10),
+        ]
+        for function, args, expected in cases:
+            with self.subTest(function=function.__name__, args=args):
+                self.assertEqual(function(*args), expected)
 
 
 class OverviewExtrasTestCase(TestCase):
-    def test_blToColor_truthy_value(self):
-        result = blToColor(True)
-        self.assertEqual(result, "green")
-
-    def test_blToColor_falsy_value(self):
-        result = blToColor(False)
-        self.assertEqual(result, "red")
+    def test_blToColor(self):
+        for value, color in [(True, "green"), (False, "red")]:
+            with self.subTest(value=value):
+                self.assertEqual(blToColor(value), color)
 
     def test_render_bool_non_boolean_value(self):
         with self.assertRaises(ValueError):
             render_bool("not_a_boolean")
 
-    def test_render_bool_true(self):
-        result = render_bool(True)
-        self.assertIn("#bcd386", result)
-        self.assertIn("icon-tick", result)
-
-    def test_render_bool_false(self):
-        result = render_bool(False)
-        self.assertIn("#dba4a4", result)
-        self.assertIn("icon-cross", result)
+    def test_render_bool(self):
+        for value, hexcolor, icon in [(True, "#bcd386", "icon-tick"), (False, "#dba4a4", "icon-cross")]:
+            with self.subTest(value=value):
+                result = render_bool(value)
+                self.assertIn(hexcolor, result)
+                self.assertIn(icon, result)
