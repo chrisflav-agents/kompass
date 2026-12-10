@@ -27,6 +27,4 @@ from .api_selection import *
 from .api_klettertreff_overview import *
 from .api_validation import *
 from .key_hardening import *
-from .permission_queries import *
-from .excel_queries import *
-from .document_authorisation import *
+from .queries import *
