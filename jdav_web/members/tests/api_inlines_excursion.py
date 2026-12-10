@@ -12,6 +12,7 @@ from functools import partial
 from contrib.permissions import scope_queryset
 from contrib.testing import ApiTestMixin
 from contrib.testing import grant_permissions
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -61,30 +62,26 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     # --- excursion participants -------------------------------------------
 
-    def test_add_excursion_participant_authorized(self):
-        r = self.client.post(
-            "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            data={"member_id": self.participant.pk, "comments": "brings tent"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(r.json()["member"]["id"], self.participant.pk)
-        self.assertTrue(
-            NewMemberOnList.objects.filter(
-                member=self.participant, object_id=self.excursion.pk
-            ).exists()
-        )
-
-    def test_add_excursion_participant_forbidden(self):
-        r = self.client.post(
-            "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            data={"member_id": self.participant.pk},
-            content_type="application/json",
-            **self.auth(self.other_user),
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertFalse(NewMemberOnList.objects.filter(object_id=self.excursion.pk).exists())
+    def test_add_excursion_participant(self):
+        url = "/api/members/excursions/{}/participants".format(self.excursion.pk)
+        for name, user, status in [
+            ("authorized", self.leader_user, 201),
+            ("forbidden", self.other_user, 403),
+        ]:
+            with isolated_subtest(self, name=name):
+                r = self.call(
+                    "post",
+                    url,
+                    user=user,
+                    data={"member_id": self.participant.pk, "comments": "brings tent"},
+                )
+                self.assertEqual(r.status_code, status, r.content)
+                exists = NewMemberOnList.objects.filter(
+                    member=self.participant, object_id=self.excursion.pk
+                ).exists()
+                self.assertEqual(exists, status == 201)
+                if status == 201:
+                    self.assertEqual(r.json()["member"]["id"], self.participant.pk)
 
     def test_adding_members_already_on_the_list_lists_them_once(self):
         self.excursion.add_members([self.participant])
@@ -99,9 +96,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     def test_list_excursion_participants_authorized(self):
         self.excursion.add_members([self.participant])
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(r.status_code, 200)
         self.assertEqual({p["member"]["id"] for p in r.json()}, {self.participant.pk})
@@ -120,9 +118,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         PermissionMember.objects.create(member=self.leader).view_members.add(
             self.participant, undated
         )
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(r.status_code, 200, r.content)
         ages = {row["member"]["id"]: row["age_at_excursion"] for row in r.json()}
@@ -136,9 +135,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         self.participant.comments = "private note"
         self.participant.save()
         self.excursion.add_members([self.participant])
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(r.status_code, 200, r.content)
         (row,) = r.json()
@@ -155,9 +155,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         self.excursion.save()
         self.excursion.add_members([self.participant])
         PermissionMember.objects.create(member=self.leader).view_members.add(self.participant)
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(r.status_code, 200, r.content)
         (row,) = r.json()
@@ -172,9 +173,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         # gated on the member ACL: only an explicit grant opens it.
         self.excursion.add_members([self.participant, self.other, self.leader])
         PermissionMember.objects.create(member=self.leader).view_members.add(self.other)
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(r.status_code, 200, r.content)
         may_view = {row["member"]["id"]: row["may_view_member"] for row in r.json()}
@@ -189,9 +191,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         self.participant.save()
         self.excursion.add_members([self.participant])
         PermissionMember.objects.create(member=self.leader).view_members.add(self.participant)
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(grant(self.leader_user, "view_global_member")),
+            user=grant(self.leader_user, "view_global_member"),
         )
         self.assertEqual(r.status_code, 200, r.content)
         self.assertFalse(r.json()[0]["may_view_member"])
@@ -199,9 +202,8 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def test_the_global_view_permission_opens_every_participant(self):
         self.excursion.add_members([self.participant, self.other])
         viewer = grant(self.leader_user, "view_global_member")
-        r = self.client.get(
-            "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(viewer),
+        r = self.call(
+            "get", "/api/members/excursions/{}/participants".format(self.excursion.pk), user=viewer
         )
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(all(row["may_view_member"] for row in r.json()))
@@ -210,9 +212,8 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         self.excursion.add_members([self.participant])
         reader = User.objects.create_user(username="reader", password="secret", is_staff=True)
         reader = grant(reader, "view_global_freizeit")
-        r = self.client.get(
-            "/api/members/excursions/{}/participants".format(self.excursion.pk),
-            **self.auth(reader),
+        r = self.call(
+            "get", "/api/members/excursions/{}/participants".format(self.excursion.pk), user=reader
         )
         self.assertEqual(r.status_code, 200, r.content)
         self.assertFalse(r.json()[0]["may_view_member"])
@@ -233,11 +234,11 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def test_update_participant_comment_authorized(self):
         self.excursion.add_members([self.participant])
         row = NewMemberOnList.objects.get(object_id=self.excursion.pk)
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/participants/{}".format(row.pk),
+            user=self.leader_user,
             data={"comments": "updated"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 200)
         row.refresh_from_db()
@@ -246,19 +247,15 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def test_delete_participant_forbidden(self):
         self.excursion.add_members([self.participant])
         row = NewMemberOnList.objects.get(object_id=self.excursion.pk)
-        r = self.client.delete(
-            "/api/members/participants/{}".format(row.pk),
-            **self.auth(self.other_user),
-        )
+        r = self.call("delete", "/api/members/participants/{}".format(row.pk), user=self.other_user)
         self.assertEqual(r.status_code, 403)
         self.assertTrue(NewMemberOnList.objects.filter(pk=row.pk).exists())
 
     def test_delete_participant_authorized(self):
         self.excursion.add_members([self.participant])
         row = NewMemberOnList.objects.get(object_id=self.excursion.pk)
-        r = self.client.delete(
-            "/api/members/participants/{}".format(row.pk),
-            **self.auth(self.leader_user),
+        r = self.call(
+            "delete", "/api/members/participants/{}".format(row.pk), user=self.leader_user
         )
         self.assertEqual(r.status_code, 204)
         self.assertFalse(NewMemberOnList.objects.filter(pk=row.pk).exists())
@@ -267,20 +264,20 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     def test_add_notelist_participant_requires_permission(self):
         # Without members.change_membernotelist the leader may not edit it.
-        r = self.client.post(
+        r = self.call(
+            "post",
             "/api/members/note-lists/{}/participants".format(self.notelist.pk),
+            user=self.leader_user,
             data={"member_id": self.participant.pk},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 403)
 
         granted = grant(self.leader_user, "change_membernotelist")
-        r = self.client.post(
+        r = self.call(
+            "post",
             "/api/members/note-lists/{}/participants".format(self.notelist.pk),
+            user=granted,
             data={"member_id": self.participant.pk},
-            content_type="application/json",
-            **self.auth(granted),
         )
         self.assertEqual(r.status_code, 201, r.content)
         self.assertTrue(
@@ -296,11 +293,11 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     def add_participant(self, user, member, path="excursions", parent=None):
         parent = parent or self.excursion
-        return self.client.post(
+        return self.call(
+            "post",
             "/api/members/{}/{}/participants".format(path, parent.pk),
+            user=user,
             data={"member_id": member.pk},
-            content_type="application/json",
-            **self.auth(user),
         )
 
     def assertAdded(self, r, member, parent=None):
@@ -312,27 +309,38 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def assertOutOfScope(self, user, member):
         self.assertFalse(scope_queryset(user, Member.objects.filter(pk=member.pk)).exists())
 
-    def test_an_excursion_leader_may_add_a_member_out_of_scope(self):
-        self.assertOutOfScope(self.leader_user, self.participant)
-        r = self.add_participant(self.leader_user, self.participant)
-        self.assertAdded(r, self.participant)
+    def test_a_member_out_of_scope_may_still_be_added_by_whoever_may_change_the_list(self):
+        def unrelated_account():
+            return User.objects.create_user(username="account", password="secret", is_staff=True)
 
-    def test_a_global_excursion_editor_may_add_a_member_out_of_scope(self):
-        editor = grant(self.other_user, "change_global_freizeit")
-        self.assertOutOfScope(editor, self.participant)
-        self.assertAdded(self.add_participant(editor, self.participant), self.participant)
-
-    def test_an_editor_without_a_member_may_add_any(self):
-        account = User.objects.create_user(username="account", password="secret", is_staff=True)
-        editor = grant(account, "change_global_freizeit")
-        self.assertOutOfScope(editor, self.participant)
-        self.assertAdded(self.add_participant(editor, self.participant), self.participant)
-
-    def test_a_note_list_editor_may_add_a_member_out_of_scope(self):
-        editor = grant(self.leader_user, "change_membernotelist")
-        self.assertOutOfScope(editor, self.participant)
-        r = self.add_participant(editor, self.participant, "note-lists", self.notelist)
-        self.assertAdded(r, self.participant, self.notelist)
+        rows = [
+            ("an_excursion_leader", lambda: self.leader_user, "excursions", self.excursion),
+            (
+                "a_global_excursion_editor",
+                lambda: grant(self.other_user, "change_global_freizeit"),
+                "excursions",
+                self.excursion,
+            ),
+            # Not even a member themself, like the admin's member select.
+            (
+                "an_editor_without_a_member",
+                lambda: grant(unrelated_account(), "change_global_freizeit"),
+                "excursions",
+                self.excursion,
+            ),
+            (
+                "a_note_list_editor",
+                lambda: grant(self.leader_user, "change_membernotelist"),
+                "note-lists",
+                self.notelist,
+            ),
+        ]
+        for name, make_editor, path, parent in rows:
+            with isolated_subtest(self, name=name):
+                editor = make_editor()
+                self.assertOutOfScope(editor, self.participant)
+                r = self.add_participant(editor, self.participant, path, parent)
+                self.assertAdded(r, self.participant, parent)
 
     def test_adding_still_needs_the_change_permission(self):
         r = self.add_participant(self.other_user, self.participant)
@@ -358,7 +366,7 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     # --- member search for the participant pickers ---------------------------
 
     def refs(self, user, **params):
-        return self.client.get("/api/members/refs", params, **self.auth(user))
+        return self.call("get", "/api/members/refs", user=user, data=params)
 
     def test_refs_of_an_excursion_name_any_confirmed_member(self):
         self.assertOutOfScope(self.leader_user, self.participant)
@@ -445,134 +453,122 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     # --- LJP proposal + interventions -------------------------------------
 
-    def test_create_ljp_proposal_authorized(self):
-        r = self.client.post(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            data={
-                "title": "Climbing course",
-                "category": LJPProposal.LJP_EDUCATIONAL,
-                "goal": LJPProposal.LJP_PARTICIPATION,
-            },
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        proposal = LJPProposal.objects.get(excursion=self.excursion)
-        self.assertEqual(proposal.title, "Climbing course")
+    def test_create_ljp_proposal(self):
+        url = "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk)
+        rows = [
+            dict(
+                name="authorized",
+                user=self.leader_user,
+                data={
+                    "title": "Climbing course",
+                    "category": LJPProposal.LJP_EDUCATIONAL,
+                    "goal": LJPProposal.LJP_PARTICIPATION,
+                },
+                status=201,
+                check=lambda r: self.assertEqual(
+                    LJPProposal.objects.get(excursion=self.excursion).title, "Climbing course"
+                ),
+            ),
+            dict(
+                name="with_methods_and_goals",
+                user=self.leader_user,
+                data={
+                    "category": LJPProposal.LJP_EDUCATIONAL,
+                    "goal": LJPProposal.LJP_PARTICIPATION,
+                    "methods": "Vormachen und Ueben",
+                    "pedagogical_goals": "Verantwortung uebernehmen",
+                    "alpine_goals": "Sicher sichern",
+                },
+                status=201,
+                check=lambda r: (
+                    self.assertEqual(r.json()["methods"], "Vormachen und Ueben"),
+                    self.assertEqual(
+                        LJPProposal.objects.get(excursion=self.excursion).pedagogical_goals,
+                        "Verantwortung uebernehmen",
+                    ),
+                    self.assertEqual(
+                        LJPProposal.objects.get(excursion=self.excursion).alpine_goals,
+                        "Sicher sichern",
+                    ),
+                ),
+            ),
+            dict(
+                # Supplying neither leaves the model defaults in place —
+                # Qualification with Educational programme — which the
+                # combination rule rejects, so the defaults are not a usable pair.
+                name="falls_back_to_model_defaults",
+                user=self.leader_user,
+                data={"title": "Unvollstaendig"},
+                status=422,
+                check=lambda r: self.assertIn("__all__", r.json()["errors"]),
+            ),
+            dict(
+                name="forbidden",
+                user=self.other_user,
+                data={
+                    "category": LJPProposal.LJP_EDUCATIONAL,
+                    "goal": LJPProposal.LJP_PARTICIPATION,
+                },
+                status=403,
+            ),
+            dict(
+                # goal=Qualification is only valid with category=Staff training.
+                name="invalid_combination_422",
+                user=self.leader_user,
+                data={
+                    "category": LJPProposal.LJP_EDUCATIONAL,
+                    "goal": LJPProposal.LJP_QUALIFICATION,
+                },
+                status=422,
+            ),
+        ]
+        for row in rows:
+            with isolated_subtest(self, name=row["name"]):
+                r = self.call("post", url, user=row["user"], data=row["data"])
+                self.assertEqual(r.status_code, row["status"], r.content)
+                if row["status"] != 201:
+                    self.assertFalse(LJPProposal.objects.filter(excursion=self.excursion).exists())
+                if row.get("check"):
+                    row["check"](r)
 
-    def test_create_ljp_proposal_with_methods_and_goals(self):
-        r = self.client.post(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            data={
-                "category": LJPProposal.LJP_EDUCATIONAL,
-                "goal": LJPProposal.LJP_PARTICIPATION,
-                "methods": "Vormachen und Ueben",
-                "pedagogical_goals": "Verantwortung uebernehmen",
-                "alpine_goals": "Sicher sichern",
-            },
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(r.json()["methods"], "Vormachen und Ueben")
-        proposal = LJPProposal.objects.get(excursion=self.excursion)
-        self.assertEqual(proposal.methods, "Vormachen und Ueben")
-        self.assertEqual(proposal.pedagogical_goals, "Verantwortung uebernehmen")
-        self.assertEqual(proposal.alpine_goals, "Sicher sichern")
-
-    def test_create_ljp_proposal_falls_back_to_model_defaults(self):
-        # Supplying neither leaves the model defaults in place — Qualification
-        # with Educational programme — which the combination rule rejects. The
-        # defaults are therefore not a usable pair, and that is worth knowing.
-        r = self.client.post(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            data={"title": "Unvollstaendig"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertIn("__all__", r.json()["errors"])
-
-    def test_create_ljp_proposal_forbidden(self):
-        r = self.client.post(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            data={
-                "category": LJPProposal.LJP_EDUCATIONAL,
-                "goal": LJPProposal.LJP_PARTICIPATION,
-            },
-            content_type="application/json",
-            **self.auth(self.other_user),
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertFalse(LJPProposal.objects.filter(excursion=self.excursion).exists())
-
-    def test_create_ljp_proposal_invalid_combination_422(self):
-        # goal=Qualification is only valid with category=Staff training.
-        r = self.client.post(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            data={
-                "category": LJPProposal.LJP_EDUCATIONAL,
-                "goal": LJPProposal.LJP_QUALIFICATION,
-            },
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 422)
-        self.assertFalse(LJPProposal.objects.filter(excursion=self.excursion).exists())
-
-    def test_add_intervention_authorized(self):
+    def test_add_intervention(self):
         proposal = LJPProposal.objects.create(
             excursion=self.excursion,
             category=LJPProposal.LJP_EDUCATIONAL,
             goal=LJPProposal.LJP_PARTICIPATION,
         )
-        r = self.client.post(
-            "/api/members/ljp-proposals/{}/interventions".format(proposal.pk),
-            data={
-                "date_start": "2026-07-12T10:00:00",
-                "duration": "1.5",
-                "activity": "Knots",
-            },
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(proposal.intervention_set.count(), 1)
-
-    def test_add_intervention_without_duration(self):
-        proposal = LJPProposal.objects.create(
-            excursion=self.excursion,
-            category=LJPProposal.LJP_EDUCATIONAL,
-            goal=LJPProposal.LJP_PARTICIPATION,
-        )
-        r = self.client.post(
-            "/api/members/ljp-proposals/{}/interventions".format(proposal.pk),
-            data={"date_start": "2026-07-12T10:00:00", "activity": "Pause"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertIsNone(r.json()["duration"])
-        self.assertIsNone(proposal.intervention_set.get().duration)
-
-    def test_add_intervention_forbidden(self):
-        proposal = LJPProposal.objects.create(
-            excursion=self.excursion,
-            category=LJPProposal.LJP_EDUCATIONAL,
-            goal=LJPProposal.LJP_PARTICIPATION,
-        )
-        r = self.client.post(
-            "/api/members/ljp-proposals/{}/interventions".format(proposal.pk),
-            data={
-                "date_start": "2026-07-12T10:00:00",
-                "duration": "1.5",
-                "activity": "Knots",
-            },
-            content_type="application/json",
-            **self.auth(self.other_user),
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertEqual(proposal.intervention_set.count(), 0)
+        url = "/api/members/ljp-proposals/{}/interventions".format(proposal.pk)
+        rows = [
+            dict(
+                name="authorized",
+                user=self.leader_user,
+                data={"date_start": "2026-07-12T10:00:00", "duration": "1.5", "activity": "Knots"},
+                status=201,
+                check=lambda r: self.assertEqual(proposal.intervention_set.count(), 1),
+            ),
+            dict(
+                name="without_duration",
+                user=self.leader_user,
+                data={"date_start": "2026-07-12T10:00:00", "activity": "Pause"},
+                status=201,
+                check=lambda r: (
+                    self.assertIsNone(r.json()["duration"]),
+                    self.assertIsNone(proposal.intervention_set.get().duration),
+                ),
+            ),
+            dict(
+                name="forbidden",
+                user=self.other_user,
+                data={"date_start": "2026-07-12T10:00:00", "duration": "1.5", "activity": "Knots"},
+                status=403,
+                check=lambda r: self.assertEqual(proposal.intervention_set.count(), 0),
+            ),
+        ]
+        for row in rows:
+            with isolated_subtest(self, name=row["name"]):
+                r = self.call("post", url, user=row["user"], data=row["data"])
+                self.assertEqual(r.status_code, row["status"], r.content)
+                row["check"](r)
 
     # --- the rest of the LJP inline cycle ---------------------------------
 
@@ -593,36 +589,27 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         )
 
     def test_retrieve_ljp_proposal(self):
-        proposal = self._proposal()
-        r = self.client.get(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["id"], proposal.pk)
-
-    def test_retrieve_ljp_proposal_404_when_there_is_none(self):
-        r = self.client.get(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            **self.auth(self.leader_user),
-        )
-        self.assertEqual(r.status_code, 404, r.content)
-
-    def test_retrieve_ljp_proposal_forbidden(self):
-        self._proposal()
-        r = self.client.get(
-            "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            **self.auth(self.other_user),
-        )
-        self.assertEqual(r.status_code, 403)
+        url = "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk)
+        rows = [
+            ("404_when_there_is_none", lambda: None, self.leader_user, 404),
+            ("authorized", self._proposal, self.leader_user, 200),
+            ("forbidden", self._proposal, self.other_user, 403),
+        ]
+        for name, make, user, status in rows:
+            with isolated_subtest(self, name=name):
+                proposal = make()
+                r = self.call("get", url, user=user)
+                self.assertEqual(r.status_code, status, r.content)
+                if status == 200:
+                    self.assertEqual(r.json()["id"], proposal.pk)
 
     def test_update_ljp_proposal(self):
         proposal = self._proposal()
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/ljp-proposals/{}".format(proposal.pk),
+            user=self.leader_user,
             data={"title": "Kletterkurs", "goal_strategy": "Schrittweise"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 200, r.content)
         proposal.refresh_from_db()
@@ -635,9 +622,10 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         proposal.pedagogical_goals = "Teamarbeit"
         proposal.alpine_goals = "Tourenplanung"
         proposal.save()
-        r = self.client.get(
+        r = self.call(
+            "get",
             "/api/members/excursions/{}/ljp-proposal".format(self.excursion.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(r.status_code, 200, r.content)
         body = r.json()
@@ -649,11 +637,11 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         proposal = self._proposal()
         proposal.alpine_goals = "Abseilen"
         proposal.save()
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/ljp-proposals/{}".format(proposal.pk),
+            user=self.leader_user,
             data={"methods": "Spiele", "pedagogical_goals": "Mitbestimmung"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 200, r.content)
         proposal.refresh_from_db()
@@ -664,11 +652,11 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     def test_update_ljp_proposal_methods_and_goals_forbidden(self):
         proposal = self._proposal()
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/ljp-proposals/{}".format(proposal.pk),
+            user=self.other_user,
             data={"methods": "Fremd", "pedagogical_goals": "Fremd", "alpine_goals": "Fremd"},
-            content_type="application/json",
-            **self.auth(self.other_user),
         )
         self.assertEqual(r.status_code, 403)
         proposal.refresh_from_db()
@@ -680,11 +668,11 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         # The same rule the create path enforces: Qualification only pairs with
         # Staff training, and editing must not be a way around it.
         proposal = self._proposal()
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/ljp-proposals/{}".format(proposal.pk),
+            user=self.leader_user,
             data={"goal": LJPProposal.LJP_QUALIFICATION},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 422, r.content)
         proposal.refresh_from_db()
@@ -692,47 +680,45 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     def test_update_ljp_proposal_forbidden(self):
         proposal = self._proposal()
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/ljp-proposals/{}".format(proposal.pk),
+            user=self.other_user,
             data={"title": "Fremd"},
-            content_type="application/json",
-            **self.auth(self.other_user),
         )
         self.assertEqual(r.status_code, 403)
         proposal.refresh_from_db()
         self.assertEqual(proposal.title, "Climbing course")
 
     def test_delete_ljp_proposal(self):
-        proposal = self._proposal()
-        r = self.client.delete(
-            "/api/members/ljp-proposals/{}".format(proposal.pk), **self.auth(self.leader_user)
-        )
-        self.assertEqual(r.status_code, 204, r.content)
-        self.assertFalse(LJPProposal.objects.filter(pk=proposal.pk).exists())
-
-    def test_delete_ljp_proposal_forbidden(self):
-        proposal = self._proposal()
-        r = self.client.delete(
-            "/api/members/ljp-proposals/{}".format(proposal.pk), **self.auth(self.other_user)
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertTrue(LJPProposal.objects.filter(pk=proposal.pk).exists())
+        for name, user, status in [
+            ("authorized", self.leader_user, 204),
+            ("forbidden", self.other_user, 403),
+        ]:
+            with isolated_subtest(self, name=name):
+                proposal = self._proposal()
+                r = self.call(
+                    "delete", "/api/members/ljp-proposals/{}".format(proposal.pk), user=user
+                )
+                self.assertEqual(r.status_code, status, r.content)
+                self.assertEqual(LJPProposal.objects.filter(pk=proposal.pk).exists(), status == 403)
 
     def test_list_and_update_interventions(self):
         proposal = self._proposal()
         intervention = self._intervention(proposal)
-        listed = self.client.get(
+        listed = self.call(
+            "get",
             "/api/members/ljp-proposals/{}/interventions".format(proposal.pk),
-            **self.auth(self.leader_user),
+            user=self.leader_user,
         )
         self.assertEqual(listed.status_code, 200, listed.content)
         self.assertIn(intervention.pk, {row["id"] for row in listed.json()})
 
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/interventions/{}".format(intervention.pk),
+            user=self.leader_user,
             data={"activity": "Standplatzbau", "duration": 3},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 200, r.content)
         intervention.refresh_from_db()
@@ -741,9 +727,8 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def test_delete_intervention(self):
         proposal = self._proposal()
         intervention = self._intervention(proposal)
-        r = self.client.delete(
-            "/api/members/interventions/{}".format(intervention.pk),
-            **self.auth(self.leader_user),
+        r = self.call(
+            "delete", "/api/members/interventions/{}".format(intervention.pk), user=self.leader_user
         )
         self.assertEqual(r.status_code, 204, r.content)
         self.assertFalse(Intervention.objects.filter(pk=intervention.pk).exists())
@@ -752,18 +737,19 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         proposal = self._proposal()
         intervention = self._intervention(proposal)
         self.assertEqual(
-            self.client.patch(
+            self.call(
+                "patch",
                 "/api/members/interventions/{}".format(intervention.pk),
+                user=self.other_user,
                 data={"activity": "Fremd"},
-                content_type="application/json",
-                **self.auth(self.other_user),
             ).status_code,
             403,
         )
         self.assertEqual(
-            self.client.delete(
+            self.call(
+                "delete",
                 "/api/members/interventions/{}".format(intervention.pk),
-                **self.auth(self.other_user),
+                user=self.other_user,
             ).status_code,
             403,
         )
@@ -774,9 +760,8 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         # the plain `view_membernotelist` permission is what opens it.
         self.notelist.add_members(Member.objects.filter(pk=self.participant.pk))
         reader = grant(self.leader_user, "view_membernotelist")
-        r = self.client.get(
-            "/api/members/note-lists/{}/participants".format(self.notelist.pk),
-            **self.auth(reader),
+        r = self.call(
+            "get", "/api/members/note-lists/{}/participants".format(self.notelist.pk), user=reader
         )
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual({row["member"]["id"] for row in r.json()}, {self.participant.pk})
@@ -789,9 +774,8 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def test_notelist_participants_the_viewer_may_open_carry_their_age(self):
         self.notelist.add_members(Member.objects.filter(pk=self.participant.pk))
         reader = grant(self.leader_user, "view_membernotelist", "view_global_member")
-        r = self.client.get(
-            "/api/members/note-lists/{}/participants".format(self.notelist.pk),
-            **self.auth(reader),
+        r = self.call(
+            "get", "/api/members/note-lists/{}/participants".format(self.notelist.pk), user=reader
         )
         self.assertEqual(r.status_code, 200, r.content)
         (row,) = r.json()
@@ -805,9 +789,7 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         # permission does not open their records, so only names are shipped.
         self.notelist.add_members(Member.objects.filter(pk=self.participant.pk))
         reader = grant(self.leader_user, "view_membernotelist")
-        r = self.client.get(
-            "/api/members/note-lists/{}".format(self.notelist.pk), **self.auth(reader)
-        )
+        r = self.call("get", "/api/members/note-lists/{}".format(self.notelist.pk), user=reader)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(
             r.json()["members"], [{"id": self.participant.pk, "name": self.participant.name}]
@@ -815,20 +797,17 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
 
     def test_a_note_list_is_refused_without_the_view_permission(self):
         self.notelist.add_members(Member.objects.filter(pk=self.participant.pk))
-        r = self.client.get(
-            "/api/members/note-lists/{}".format(self.notelist.pk), **self.auth(self.leader_user)
+        r = self.call(
+            "get", "/api/members/note-lists/{}".format(self.notelist.pk), user=self.leader_user
         )
         self.assertEqual(r.status_code, 403, r.content)
 
     def test_an_excursion_names_its_youth_leaders_only(self):
         # Viewing the excursion does not open the youth leaders' records.
-        r = self.client.get(
-            "/api/members/excursions/{}".format(self.excursion.pk), **self.auth(self.other_user)
-        )
+        url = "/api/members/excursions/{}".format(self.excursion.pk)
+        r = self.call("get", url, user=self.other_user)
         self.assertEqual(r.status_code, 403, r.content)
-        r = self.client.get(
-            "/api/members/excursions/{}".format(self.excursion.pk), **self.auth(self.leader_user)
-        )
+        r = self.call("get", url, user=self.leader_user)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(
             r.json()["jugendleiter"], [{"id": self.leader.pk, "name": self.leader.name}]
@@ -841,21 +820,12 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
         proposal.excursion = None
         proposal.save()
 
-        refused = self.client.patch(
-            "/api/members/ljp-proposals/{}".format(proposal.pk),
-            data={"title": "Verwaist"},
-            content_type="application/json",
-            **self.auth(self.leader_user),
-        )
+        url = "/api/members/ljp-proposals/{}".format(proposal.pk)
+        refused = self.call("patch", url, user=self.leader_user, data={"title": "Verwaist"})
         self.assertEqual(refused.status_code, 403, refused.content)
 
         editor = grant(self.leader_user, "change_global_freizeit")
-        allowed = self.client.patch(
-            "/api/members/ljp-proposals/{}".format(proposal.pk),
-            data={"title": "Verwaist"},
-            content_type="application/json",
-            **self.auth(editor),
-        )
+        allowed = self.call("patch", url, user=editor, data={"title": "Verwaist"})
         self.assertEqual(allowed.status_code, 200, allowed.content)
         proposal.refresh_from_db()
         self.assertEqual(proposal.title, "Verwaist")
@@ -863,11 +833,11 @@ class ExcursionInlineApiTestCase(ApiTestMixin, TestCase):
     def test_a_goal_that_is_not_qualification_needs_the_educational_category(self):
         # The other arm of the same rule the create path already checks.
         proposal = self._proposal()
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/ljp-proposals/{}".format(proposal.pk),
+            user=self.leader_user,
             data={"category": LJPProposal.LJP_STAFF_TRAINING},
-            content_type="application/json",
-            **self.auth(self.leader_user),
         )
         self.assertEqual(r.status_code, 422, r.content)
         proposal.refresh_from_db()
