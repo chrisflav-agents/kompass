@@ -5,6 +5,7 @@ from unittest import mock
 
 from contrib.testing import ApiTestMixin
 from contrib.testing import hybridmethod
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -246,29 +247,24 @@ class YouthLeaderSearchTestCase(ApiTestMixin, TestCase):
         self.assertEqual(self.send(user, self.greta).status_code, 204)
         self.assertEqual(mail.outbox[0].reply_to, ["konto@example.org"])
 
-    def test_subject_and_content_are_required(self):
-        r = self.send(self.searcher_user, self.greta, subject=" ", content="")
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(set(r.json()["errors"]), {"subject", "content"})
-        self.assertEqual(mail.outbox, [])
-
-    def test_subject_is_limited(self):
-        r = self.send(self.searcher_user, self.greta, subject="x" * 201)
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(set(r.json()["errors"]), {"subject"})
-
-    def test_sender_without_address_is_refused(self):
-        self.searcher.email = ""
-        self.searcher.save()
-        r = self.send(self.searcher_user, self.greta)
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(mail.outbox, [])
-
-    def test_recipient_without_address_is_reported(self):
-        Member.objects.filter(pk=self.greta.pk).update(email="", alternative_email=None)
-        r = self.send(self.searcher_user, self.greta)
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(mail.outbox, [])
+    def test_send_validation(self):
+        # (label, member field(s) to blank out first, payload overrides, error fields or None)
+        cases = [
+            ("missing subject/content", None, {"subject": " ", "content": ""}, {"subject", "content"}),
+            ("subject too long", None, {"subject": "x" * 201}, {"subject"}),
+            ("sender without address", (self.searcher, {"email": ""}), {}, None),
+            ("recipient without address", (self.greta, {"email": "", "alternative_email": None}), {}, None),
+        ]
+        for label, blank, payload, errors in cases:
+            with isolated_subtest(self, label=label):
+                if blank:
+                    member, fields = blank
+                    Member.objects.filter(pk=member.pk).update(**fields)
+                r = self.send(self.searcher_user, self.greta, **payload)
+                self.assertEqual(r.status_code, 422, r.content)
+                if errors:
+                    self.assertEqual(set(r.json()["errors"]), errors)
+                self.assertEqual(mail.outbox, [])
 
     def test_failed_delivery_is_reported(self):
         with mock.patch("members.models.base.send_mail", return_value=NOT_SENT):

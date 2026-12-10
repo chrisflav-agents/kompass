@@ -9,6 +9,7 @@ import datetime
 from contrib.testing import ApiTestMixin
 from contrib.testing import grant_permissions as grant
 from contrib.testing import hybridmethod
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -184,31 +185,33 @@ class SelectionApiTestCase(ApiTestMixin, TestCase):
 
     # --- add: behaviour ---------------------------------------------------
 
-    def test_add_to_an_excursion(self):
-        user = self.leader_with("members.add_global_freizeit")
-        r = self.add(user, "excursion", self.own_excursion, [self.anna, self.ben])
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(
-            r.json(), {"kind": "excursion", "target_id": self.own_excursion.pk, "count": 2}
-        )
+    def test_add_to_each_target_kind(self):
+        # Each kind needs its own create permission, and reports how many
+        # members it added.
+        freizeit_user = self.leader_with("members.add_global_freizeit")
+        cases = [
+            ("excursion", freizeit_user, self.own_excursion, [self.anna, self.ben]),
+            (
+                "note_list",
+                self.leader_with("members.add_membernotelist", "members.change_membernotelist"),
+                self.note_list,
+                [self.anna, self.ben],
+            ),
+            ("message", self.leader_with("mailer.add_global_message"), self.draft, [self.anna]),
+        ]
+        for kind, user, target, members in cases:
+            with self.subTest(kind):
+                r = self.add(user, kind, target, members)
+                self.assertEqual(r.status_code, 200, r.content)
+                count = {"kind": kind, "target_id": target.pk, "count": len(members)}
+                self.assertEqual(r.json(), count)
         self.assertEqual(self.on_list(self.own_excursion), {self.anna.pk, self.ben.pk})
+        self.assertEqual(self.on_list(self.note_list), {self.anna.pk, self.ben.pk})
+        self.assertEqual(list(self.draft.to_members.all()), [self.anna])
         # Adding again keeps one entry per member.
-        r = self.add(user, "excursion", self.own_excursion, [self.anna])
+        r = self.add(freizeit_user, "excursion", self.own_excursion, [self.anna])
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(self.own_excursion.membersonlist.count(), 2)
-
-    def test_add_to_a_note_list(self):
-        user = self.leader_with("members.add_membernotelist", "members.change_membernotelist")
-        r = self.add(user, "note_list", self.note_list, [self.anna, self.ben])
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["count"], 2)
-        self.assertEqual(self.on_list(self.note_list), {self.anna.pk, self.ben.pk})
-
-    def test_add_to_a_message(self):
-        user = self.leader_with("mailer.add_global_message")
-        r = self.add(user, "message", self.draft, [self.anna])
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(list(self.draft.to_members.all()), [self.anna])
 
     def test_global_member_listing_widens_the_scope(self):
         user = self.leader_with("members.add_global_freizeit", "members.list_global_member")
@@ -233,25 +236,19 @@ class SelectionApiTestCase(ApiTestMixin, TestCase):
 
     def test_create_excursion_with_participants(self):
         user = self.leader_with("members.add_global_freizeit")
-        r = self.create_excursion(user, [self.anna, self.ben])
-        self.assertEqual(r.status_code, 201, r.content)
-        excursion = Freizeit.objects.get(pk=r.json()["id"])
-        self.assertEqual(self.on_list(excursion), {self.anna.pk, self.ben.pk})
-
-    def test_create_excursion_without_participants_adds_none(self):
-        user = self.leader_with("members.add_global_freizeit")
-        r = self.create_excursion(user, [])
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(self.on_list(Freizeit.objects.get(pk=r.json()["id"])), set())
-
-    def test_create_excursion_with_a_member_outside_the_scope(self):
         # The admin's participant inline offered every confirmed member, not
-        # only those the editor may list.
-        user = self.leader_with("members.add_global_freizeit")
-        r = self.create_excursion(user, [self.anna, self.zoe])
-        self.assertEqual(r.status_code, 201, r.content)
-        excursion = Freizeit.objects.get(pk=r.json()["id"])
-        self.assertEqual(self.on_list(excursion), {self.anna.pk, self.zoe.pk})
+        # only those the editor may list, so a member outside scope works too.
+        cases = [
+            ("some", [self.anna, self.ben], {self.anna.pk, self.ben.pk}),
+            ("none", [], set()),
+            ("outside scope", [self.anna, self.zoe], {self.anna.pk, self.zoe.pk}),
+        ]
+        for label, participants, expected in cases:
+            with isolated_subtest(self, label=label):
+                r = self.create_excursion(user, participants)
+                self.assertEqual(r.status_code, 201, r.content)
+                excursion = Freizeit.objects.get(pk=r.json()["id"])
+                self.assertEqual(self.on_list(excursion), expected)
 
     def test_create_excursion_with_an_unconfirmed_member_creates_nothing(self):
         self.zoe.confirmed = False
