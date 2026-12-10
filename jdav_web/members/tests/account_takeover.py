@@ -15,6 +15,7 @@ email or the account they were issued for.
 import datetime
 
 from contrib.testing import ApiTestMixin
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.contrib import admin
 from django.contrib.auth.models import User
@@ -86,6 +87,8 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         cls.target = Member.objects.create(
             prename="Ohne", lastname="Konto", gender=DIVERSE, email="ohne@{}".format(DOMAIN)
         )
+        # A free-standing account for rows that just need one to link to.
+        cls.weak_account = User.objects.create_user("frei", password="secret")
 
     def patch(self, member, payload, user):
         return self.client.patch(
@@ -100,33 +103,73 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(response.json()["detail"], str(message))
         self.assertTrue(response.json()["displayable"])
 
-    # --- linking an account ----------------------------------------------
+    def lead(self, member):
+        Group.objects.create(name="Gemsen-{}".format(member.pk)).leiters.add(member)
 
-    def test_a_stronger_account_cannot_be_linked(self):
-        self.chef_member.user = None
-        self.chef_member.save()
-        r = self.patch(self.target, {"user_id": self.chef.pk}, self.actor)
-        self.assertRefused(r, SUPERUSER_ACCOUNT)
-        self.target.refresh_from_db()
-        self.assertIsNone(self.target.user)
+    def unlink(self, member):
+        member.user = None
+        member.save()
 
-    def test_a_member_with_rights_cannot_be_linked(self):
-        # The account would get the member's rights, here leading a group.
-        Group.objects.create(name="Gemsen").leiters.add(self.target)
-        account = User.objects.create_user("frei", password="secret")
-        r = self.patch(self.target, {"user_id": account.pk}, self.actor)
-        self.assertRefused(r, MEMBER_RIGHTS)
-        self.target.refresh_from_db()
-        self.assertIsNone(self.target.user)
+    def view_only(self, viewer, target):
+        PermissionMember.objects.create(member=viewer).view_members.add(target)
 
-    def test_a_superuser_may_link_any_account(self):
-        self.chef_member.user = None
-        self.chef_member.save()
-        Group.objects.create(name="Gemsen").leiters.add(self.target)
-        r = self.patch(self.target, {"user_id": self.chef.pk}, self.superuser)
-        self.assertEqual(r.status_code, 200, r.content)
-        self.target.refresh_from_db()
-        self.assertEqual(self.target.user, self.chef)
+    def invite(self, member, user):
+        return self.client.post(
+            "/api/members/{}/invite-as-user".format(member.pk), **self.auth(user)
+        )
+
+    # --- linking, unlinking and changing the guarded fields ----------------
+
+    def test_guarded_fields(self):
+        """Changing the account link, the email or the alternative email of
+        a member is refused when either side is too strong for the caller:
+        the target account must not outrank the actor's, and an unlinked
+        record keeps the rights it would give an account. ``setup`` prepares
+        the one row needs; the rest is the same check for every field."""
+        rows = [
+            # (setup, member, field+value, actor, expect-or-None-for-allowed)
+            (lambda: self.unlink(self.chef_member), self.chef_member,
+             {"user_id": self.chef.pk}, self.actor, SUPERUSER_ACCOUNT),
+            (lambda: self.lead(self.target), self.target,
+             {"user_id": self.weak_account.pk}, self.actor, MEMBER_RIGHTS),
+            (lambda: (self.unlink(self.chef_member), self.lead(self.target)), self.target,
+             {"user_id": self.chef.pk}, self.superuser, None),
+            (None, self.chef_member, {"user_id": None}, self.actor, SUPERUSER_ACCOUNT),
+            (lambda: self.lead(self.plain_member), self.plain_member,
+             {"user_id": None}, self.actor, MEMBER_RIGHTS),
+            (None, self.plain_member, {"user_id": None}, self.actor, None),
+            (None, self.chef_member, {"email": "mine@{}".format(DOMAIN)}, self.actor,
+             SUPERUSER_ACCOUNT),
+            (lambda: self.view_only(self.plain_member, self.target), self.plain_member,
+             {"email": "mine@{}".format(DOMAIN)}, self.actor, MEMBER_RIGHTS),
+            (None, self.plain_member, {"email": "neu@{}".format(DOMAIN)}, self.actor, None),
+            (None, self.chef_member, {"email": "neu@{}".format(DOMAIN)}, self.superuser, None),
+            (lambda: self.lead(self.target), self.target,
+             {"email": "mine@{}".format(DOMAIN)}, self.actor, MEMBER_RIGHTS),
+            (None, self.target, {"email": "neu@{}".format(DOMAIN)}, self.actor, None),
+            (None, self.chef_member, {"alternative_email": "mine@else.example"}, self.actor,
+             SUPERUSER_ACCOUNT),
+            (lambda: self.lead(self.plain_member), self.plain_member,
+             {"alternative_email": "mine@else.example"}, self.actor, MEMBER_RIGHTS),
+            (lambda: self.lead(self.target), self.target,
+             {"alternative_email": "mine@else.example"}, self.actor, MEMBER_RIGHTS),
+            (None, self.plain_member, {"alternative_email": "neu@else.example"}, self.actor, None),
+        ]
+        for setup, member, payload, user, expect in rows:
+            with isolated_subtest(self, member=member.pk, **payload):
+                if setup:
+                    setup()
+                field, value = next(iter(payload.items()))
+                member.refresh_from_db()
+                before = getattr(member, field)
+                r = self.patch(member, payload, user)
+                member.refresh_from_db()
+                if expect is None:
+                    self.assertEqual(r.status_code, 200, r.content)
+                    self.assertEqual(getattr(member, field), value)
+                else:
+                    self.assertRefused(r, expect)
+                    self.assertEqual(getattr(member, field), before)
 
     def test_relinking_the_same_account_is_no_change(self):
         r = self.patch(self.chef_member, {"user_id": self.chef.pk}, self.actor)
@@ -141,27 +184,18 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         r = self.patch(self.plain_member, {"user_id": 987654}, self.actor)
         self.assertEqual(r.status_code, 422, r.content)
 
-    # --- changing the primary email ---------------------------------------
-
-    def test_the_email_of_a_stronger_account_cannot_be_changed(self):
-        r = self.patch(self.chef_member, {"email": "mine@{}".format(DOMAIN)}, self.actor)
-        self.assertRefused(r, SUPERUSER_ACCOUNT)
-        self.chef_member.refresh_from_db()
-        self.assertEqual(self.chef_member.email, "chef@{}".format(DOMAIN))
-
-    def test_the_email_of_an_account_with_member_rights_cannot_be_changed(self):
-        PermissionMember.objects.create(member=self.plain_member).view_members.add(self.target)
-        r = self.patch(self.plain_member, {"email": "mine@{}".format(DOMAIN)}, self.actor)
-        self.assertRefused(r, MEMBER_RIGHTS)
-
-    def test_the_email_of_a_weaker_account_may_be_changed(self):
-        r = self.patch(self.plain_member, {"email": "neu@{}".format(DOMAIN)}, self.actor)
-        self.assertEqual(r.status_code, 200, r.content)
-
     def test_ones_own_email_may_be_changed(self):
         Group.objects.create(name="Gemsen").leiters.add(self.actor_member)
         r = self.patch(self.actor_member, {"email": "neu@{}".format(DOMAIN)}, self.actor)
         self.assertEqual(r.status_code, 200, r.content)
+
+    def test_ones_own_record_with_rights_cannot_go_to_another_account(self):
+        self.lead(self.actor_member)
+        other = User.objects.create_user("zweitkonto", password="secret")
+        r = self.patch(self.actor_member, {"user_id": other.pk}, self.actor)
+        self.assertRefused(r, MEMBER_RIGHTS)
+        self.actor_member.refresh_from_db()
+        self.assertEqual(self.actor_member.user, self.actor)
 
     def test_other_fields_of_a_stronger_account_may_be_changed(self):
         r = self.patch(
@@ -169,9 +203,10 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         )
         self.assertEqual(r.status_code, 200, r.content)
 
-    def test_a_superuser_may_change_any_email(self):
-        r = self.patch(self.chef_member, {"email": "neu@{}".format(DOMAIN)}, self.superuser)
-        self.assertEqual(r.status_code, 200, r.content)
+    def test_an_empty_alternative_email_is_no_change(self):
+        Group.objects.create(name="Gemsen").leiters.add(self.target)
+        r = self.patch(self.target, {"alternative_email": ""}, self.actor)
+        self.assertNotEqual(r.status_code, 403, r.content)
 
     # --- password reset and invitation -------------------------------------
 
@@ -180,25 +215,37 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
             "/api/members/{}/request-password-reset".format(member.pk), **self.auth(user)
         )
 
-    def test_a_reset_for_a_stronger_account_is_refused(self):
-        mail.outbox = []
-        self.assertRefused(self.reset(self.chef_member, self.actor), SUPERUSER_ACCOUNT)
-        self.assertEqual(mail.outbox, [])
-        self.chef_member.refresh_from_db()
-        self.assertEqual(self.chef_member.invite_as_user_key, "")
-
-    def test_the_reset_link_goes_to_the_primary_address_only(self):
-        mail.outbox = []
-        r = self.reset(self.plain_member, self.actor)
-        self.assertEqual(r.status_code, 204, r.content)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, ["plain@{}".format(DOMAIN)])
-
-    def test_a_superuser_may_reset_any_account(self):
-        mail.outbox = []
-        r = self.reset(self.chef_member, self.superuser)
-        self.assertEqual(r.status_code, 204, r.content)
-        self.assertEqual(mail.outbox[0].to, ["chef@{}".format(DOMAIN)])
+    def test_guarded_mail_actions(self):
+        """The reset and invite mails are refused by the same rule as the
+        fields above (and clear no key when they are), and succeed to the
+        primary address only."""
+        rows = [
+            # (action, setup, member, actor, expect, recipient-if-allowed)
+            (self.reset, None, self.chef_member, self.actor, SUPERUSER_ACCOUNT, None),
+            (self.reset, None, self.chef_member, self.superuser, None, "chef@{}".format(DOMAIN)),
+            (self.reset, lambda: self.lead(self.plain_member), self.plain_member, self.actor,
+             MEMBER_RIGHTS, None),
+            (self.reset, None, self.plain_member, self.actor, None, "plain@{}".format(DOMAIN)),
+            (self.invite, lambda: self.lead(self.target), self.target, self.actor,
+             MEMBER_RIGHTS, None),
+            (self.invite, lambda: self.lead(self.target), self.target, self.superuser, None, None),
+        ]
+        for action, setup, member, user, expect, recipient in rows:
+            with isolated_subtest(self, action=action.__name__, member=member.pk, expect=expect):
+                if setup:
+                    setup()
+                mail.outbox = []
+                r = action(member, user)
+                if expect is None:
+                    self.assertEqual(r.status_code, 204, r.content)
+                    self.assertEqual(len(mail.outbox), 1)
+                    if recipient:
+                        self.assertEqual(mail.outbox[0].to, [recipient])
+                else:
+                    self.assertRefused(r, expect)
+                    self.assertEqual(mail.outbox, [])
+                    member.refresh_from_db()
+                    self.assertEqual(member.invite_as_user_key, "")
 
     def test_the_invitation_goes_to_the_primary_address_only(self):
         self.target.alternative_email = "ohne@elsewhere.example"
@@ -212,44 +259,10 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         self.target.refresh_from_db()
         self.assertEqual(self.target.invite_as_user_key_issuer, self.actor)
 
-    def test_a_reset_for_an_account_with_member_rights_is_refused(self):
-        # Whoever controls the member's addresses could have redirected it.
-        Group.objects.create(name="Gemsen").leiters.add(self.plain_member)
-        mail.outbox = []
-        self.assertRefused(self.reset(self.plain_member, self.actor), MEMBER_RIGHTS)
-        self.assertEqual(mail.outbox, [])
-
     def test_a_reset_records_who_asked(self):
         self.assertEqual(self.reset(self.plain_member, self.actor).status_code, 204)
         self.plain_member.refresh_from_db()
         self.assertEqual(self.plain_member.invite_as_user_key_issuer, self.actor)
-
-    # --- the alternative email -------------------------------------------
-
-    def test_the_alternative_email_of_a_stronger_account_cannot_be_changed(self):
-        r = self.patch(self.chef_member, {"alternative_email": "mine@else.example"}, self.actor)
-        self.assertRefused(r, SUPERUSER_ACCOUNT)
-        self.chef_member.refresh_from_db()
-        self.assertEqual(self.chef_member.alternative_email, "chef@elsewhere.example")
-
-    def test_the_alternative_email_of_an_account_with_member_rights_cannot_be_changed(self):
-        Group.objects.create(name="Gemsen").leiters.add(self.plain_member)
-        r = self.patch(self.plain_member, {"alternative_email": "mine@else.example"}, self.actor)
-        self.assertRefused(r, MEMBER_RIGHTS)
-
-    def test_the_alternative_email_of_an_unlinked_record_with_rights_cannot_be_changed(self):
-        Group.objects.create(name="Gemsen").leiters.add(self.target)
-        r = self.patch(self.target, {"alternative_email": "mine@else.example"}, self.actor)
-        self.assertRefused(r, MEMBER_RIGHTS)
-
-    def test_the_alternative_email_of_a_weaker_account_may_be_changed(self):
-        r = self.patch(self.plain_member, {"alternative_email": "neu@else.example"}, self.actor)
-        self.assertEqual(r.status_code, 200, r.content)
-
-    def test_an_empty_alternative_email_is_no_change(self):
-        Group.objects.create(name="Gemsen").leiters.add(self.target)
-        r = self.patch(self.target, {"alternative_email": ""}, self.actor)
-        self.assertNotEqual(r.status_code, 403, r.content)
 
     # --- creating and deleting records -------------------------------------
 
@@ -272,19 +285,25 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         actor = grant(self.actor, "delete_global_member")
         return self.client.delete("/api/members/{}".format(member.pk), **self.auth(actor))
 
-    def test_a_record_with_rights_cannot_be_deleted(self):
-        # Its account would lose the member rights that protect it.
-        self.lead(self.plain_member)
-        self.assertRefused(self.delete(self.plain_member), MEMBER_RIGHTS)
-        self.assertTrue(Member.objects.filter(pk=self.plain_member.pk).exists())
-
-    def test_the_record_of_a_stronger_account_cannot_be_deleted(self):
-        self.assertRefused(self.delete(self.chef_member), SUPERUSER_ACCOUNT)
-        self.assertTrue(Member.objects.filter(pk=self.chef_member.pk).exists())
-
-    def test_a_record_without_rights_may_be_deleted(self):
-        self.assertEqual(self.delete(self.plain_member).status_code, 204)
-        self.assertFalse(Member.objects.filter(pk=self.plain_member.pk).exists())
+    def test_delete_is_guarded_by_the_targets_strength(self):
+        rows = [
+            # (setup, member, expect) -- its account would lose the member
+            # rights that protect it, so the member-rights row leads first.
+            (lambda: self.lead(self.plain_member), self.plain_member, MEMBER_RIGHTS),
+            (None, self.chef_member, SUPERUSER_ACCOUNT),
+            (None, self.plain_member, None),
+        ]
+        for setup, member, expect in rows:
+            with isolated_subtest(self, member=member.pk, expect=expect):
+                if setup:
+                    setup()
+                r = self.delete(member)
+                if expect is None:
+                    self.assertEqual(r.status_code, 204, r.content)
+                    self.assertFalse(Member.objects.filter(pk=member.pk).exists())
+                else:
+                    self.assertRefused(r, expect)
+                    self.assertTrue(Member.objects.filter(pk=member.pk).exists())
 
     # --- deleting or demoting an unconfirmed registration ---------------------
 
@@ -314,112 +333,66 @@ class AccountTakeoverApiTestCase(ApiTestMixin, TestCase):
         self.assertRefused(self.delete_registration(self.plain_member, actor), MEMBER_RIGHTS)
         self.assertTrue(Member.all_objects.filter(pk=self.plain_member.pk).exists())
 
-    def test_the_unconfirmed_record_of_a_stronger_account_cannot_be_deleted(self):
-        actor = self.unconfirmed(self.chef_member)
-        self.assertRefused(self.delete_registration(self.chef_member, actor), SUPERUSER_ACCOUNT)
-        self.assertTrue(Member.all_objects.filter(pk=self.chef_member.pk).exists())
+    def test_unconfirmed_delete_is_guarded_by_the_targets_strength(self):
+        def stronger():
+            return self.chef_member, self.unconfirmed(self.chef_member)
 
-    def test_an_unconfirmed_record_without_rights_may_be_deleted(self):
-        actor = self.unconfirmed(self.plain_member)
-        self.assertEqual(self.delete_registration(self.plain_member, actor).status_code, 204)
-        self.assertFalse(Member.all_objects.filter(pk=self.plain_member.pk).exists())
+        def without_rights():
+            return self.plain_member, self.unconfirmed(self.plain_member)
 
-    def test_a_superuser_may_delete_an_unconfirmed_record_with_rights(self):
-        self.lead(self.plain_member)
-        self.unconfirmed(self.plain_member)
-        r = self.delete_registration(self.plain_member, self.superuser)
-        self.assertEqual(r.status_code, 204, r.content)
-        self.assertFalse(Member.all_objects.filter(pk=self.plain_member.pk).exists())
+        def superuser_with_rights():
+            self.lead(self.plain_member)
+            self.unconfirmed(self.plain_member)
+            return self.plain_member, self.superuser
 
-    def test_an_unconfirmed_record_with_rights_cannot_be_demoted(self):
-        # Demoting replaces the record by a waiter, so it deletes it as well.
-        self.lead(self.target)
-        actor = self.unconfirmed(self.target)
-        self.assertRefused(self.demote(self.target, actor), MEMBER_RIGHTS)
-        self.assertTrue(Member.all_objects.filter(pk=self.target.pk).exists())
-        self.assertFalse(MemberWaitingList.objects.filter(email=self.target.email).exists())
+        rows = [(stronger, SUPERUSER_ACCOUNT), (without_rights, None), (superuser_with_rights, None)]
+        for setup, expect in rows:
+            with isolated_subtest(self, row=setup.__name__):
+                member, actor = setup()
+                r = self.delete_registration(member, actor)
+                if expect is None:
+                    self.assertEqual(r.status_code, 204, r.content)
+                    self.assertFalse(Member.all_objects.filter(pk=member.pk).exists())
+                else:
+                    self.assertRefused(r, expect)
+                    self.assertTrue(Member.all_objects.filter(pk=member.pk).exists())
 
-    def test_the_unconfirmed_record_of_a_stronger_account_cannot_be_demoted(self):
-        actor = self.unconfirmed(self.chef_member)
-        self.assertRefused(self.demote(self.chef_member, actor), SUPERUSER_ACCOUNT)
-        self.assertTrue(Member.all_objects.filter(pk=self.chef_member.pk).exists())
+    def test_demote_is_guarded_by_the_targets_strength(self):
+        # Demoting replaces the record by a waiter, so it deletes it too.
+        def member_rights():
+            self.lead(self.target)
+            return self.target, self.unconfirmed(self.target)
 
-    def test_an_unconfirmed_record_without_rights_may_be_demoted(self):
-        actor = self.unconfirmed(self.target)
-        self.assertEqual(self.demote(self.target, actor).status_code, 204)
-        self.assertFalse(Member.all_objects.filter(pk=self.target.pk).exists())
-        self.assertTrue(MemberWaitingList.objects.filter(email=self.target.email).exists())
+        def stronger():
+            return self.chef_member, self.unconfirmed(self.chef_member)
 
-    def test_a_superuser_may_demote_an_unconfirmed_record_with_rights(self):
-        self.lead(self.target)
-        self.unconfirmed(self.target)
-        self.assertEqual(self.demote(self.target, self.superuser).status_code, 204)
-        self.assertFalse(Member.all_objects.filter(pk=self.target.pk).exists())
+        def without_rights():
+            return self.target, self.unconfirmed(self.target)
 
-    # --- freeing a record with rights for an invitation ----------------------
+        def superuser_with_rights():
+            self.lead(self.target)
+            self.unconfirmed(self.target)
+            return self.target, self.superuser
 
-    def lead(self, member):
-        Group.objects.create(name="Gemsen-{}".format(member.pk)).leiters.add(member)
-
-    def invite(self, member, user):
-        return self.client.post(
-            "/api/members/{}/invite-as-user".format(member.pk), **self.auth(user)
-        )
-
-    def test_a_stronger_account_cannot_be_unlinked(self):
-        self.assertRefused(
-            self.patch(self.chef_member, {"user_id": None}, self.actor), SUPERUSER_ACCOUNT
-        )
-        self.chef_member.refresh_from_db()
-        self.assertEqual(self.chef_member.user, self.chef)
-
-    def test_an_account_with_member_rights_cannot_be_unlinked(self):
-        self.lead(self.plain_member)
-        self.assertRefused(
-            self.patch(self.plain_member, {"user_id": None}, self.actor), MEMBER_RIGHTS
-        )
-        self.plain_member.refresh_from_db()
-        self.assertEqual(self.plain_member.user, self.plain)
-
-    def test_ones_own_record_with_rights_cannot_go_to_another_account(self):
-        self.lead(self.actor_member)
-        other = User.objects.create_user("zweitkonto", password="secret")
-        r = self.patch(self.actor_member, {"user_id": other.pk}, self.actor)
-        self.assertRefused(r, MEMBER_RIGHTS)
-        self.actor_member.refresh_from_db()
-        self.assertEqual(self.actor_member.user, self.actor)
-
-    def test_a_weaker_account_may_be_unlinked(self):
-        r = self.patch(self.plain_member, {"user_id": None}, self.actor)
-        self.assertEqual(r.status_code, 200, r.content)
-        self.plain_member.refresh_from_db()
-        self.assertIsNone(self.plain_member.user)
-
-    def test_the_email_of_an_unlinked_record_with_rights_cannot_be_changed(self):
-        self.lead(self.target)
-        r = self.patch(self.target, {"email": "mine@{}".format(DOMAIN)}, self.actor)
-        self.assertRefused(r, MEMBER_RIGHTS)
-        self.target.refresh_from_db()
-        self.assertEqual(self.target.email, "ohne@{}".format(DOMAIN))
-
-    def test_the_email_of_an_unlinked_record_without_rights_may_be_changed(self):
-        r = self.patch(self.target, {"email": "neu@{}".format(DOMAIN)}, self.actor)
-        self.assertEqual(r.status_code, 200, r.content)
-
-    def test_a_record_with_rights_cannot_be_invited(self):
-        self.lead(self.target)
-        mail.outbox = []
-        self.assertRefused(self.invite(self.target, self.actor), MEMBER_RIGHTS)
-        self.assertEqual(mail.outbox, [])
-        self.target.refresh_from_db()
-        self.assertEqual(self.target.invite_as_user_key, "")
-
-    def test_a_superuser_may_invite_a_record_with_rights(self):
-        self.lead(self.target)
-        mail.outbox = []
-        r = self.invite(self.target, self.superuser)
-        self.assertEqual(r.status_code, 204, r.content)
-        self.assertEqual(len(mail.outbox), 1)
+        rows = [
+            (member_rights, MEMBER_RIGHTS),
+            (stronger, SUPERUSER_ACCOUNT),
+            (without_rights, None),
+            (superuser_with_rights, None),
+        ]
+        for setup, expect in rows:
+            with isolated_subtest(self, row=setup.__name__):
+                member, actor = setup()
+                r = self.demote(member, actor)
+                waiting = MemberWaitingList.objects.filter(email=member.email)
+                if expect is None:
+                    self.assertEqual(r.status_code, 204, r.content)
+                    self.assertFalse(Member.all_objects.filter(pk=member.pk).exists())
+                    self.assertTrue(waiting.exists())
+                else:
+                    self.assertRefused(r, expect)
+                    self.assertTrue(Member.all_objects.filter(pk=member.pk).exists())
+                    self.assertFalse(waiting.exists())
 
 
 class MemberRightsTestCase(TestCase):
