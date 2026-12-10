@@ -1,4 +1,5 @@
 import datetime
+import json
 import math
 import os
 import os.path
@@ -51,6 +52,7 @@ from members.admin import GroupAdmin
 from members.admin import InvitationToGroupAdmin
 from members.admin import InvitedToGroupFilter
 from members.admin import KlettertreffAdmin
+from members.admin import LJPProposalForm
 from members.admin import MemberAdmin
 from members.admin import MemberAdminForm
 from members.admin import MemberNoteListAdmin
@@ -582,18 +584,19 @@ class PDFTestCase(TestCase):
     def test_invalid_template(self):
         self.assertRaises(template.TemplateDoesNotExist, find_template, "foobar")
 
-    def test_seminar_report(self):
-        context = dict(memberlist=self.ex, settings=settings, mode="basic")
-        self._test_render_tex("members/seminar_report.tex", context)
-
-    def test_notes_list(self):
+    def test_render_tex_templates(self):
+        """Each plain (no-attachment) tex template actually renders to a PDF."""
         people, skills = self.ex.skill_summary
-        context = dict(memberlist=self.ex, people=people, skill=skills, settings=settings)
-        self._test_render_tex("members/notes_list.tex", context)
-
-    def test_crisis_intervention_list(self):
-        context = dict(memberlist=self.ex, settings=settings)
-        self._test_render_tex("members/crisis_intervention_list.tex", context)
+        contexts = {
+            "members/seminar_report.tex": dict(memberlist=self.ex, settings=settings, mode="basic"),
+            "members/notes_list.tex": dict(
+                memberlist=self.ex, people=people, skill=skills, settings=settings
+            ),
+            "members/crisis_intervention_list.tex": dict(memberlist=self.ex, settings=settings),
+        }
+        for template_name, context in contexts.items():
+            with self.subTest(template_name):
+                self._test_render_tex(template_name, context)
 
     def test_group_checklist_rows_hold_together(self):
         """No line inside the checklist's table may render blank.
@@ -1140,10 +1143,11 @@ class MemberAdminTestCase(AdminTestCase):
             _("{name} already has a pending password reset link.").format(name=str(self.fritz)),
         )
 
-    def test_invite_as_user_action_insufficient_permission(self):
+    @override_settings(ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER=["test-organization.org"])
+    def test_invite_as_user_action(self):
         url = reverse("admin:members_member_changelist")
 
-        # expect: confirmation view
+        # insufficient permission: no confirmation view, nothing offered to invite
         c = self._login("trainer")
         response = c.post(
             url,
@@ -1152,10 +1156,6 @@ class MemberAdminTestCase(AdminTestCase):
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertNotContains(response, _("Invite"))
-
-    @override_settings(ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER=["test-organization.org"])
-    def test_invite_as_user_action(self):
-        url = reverse("admin:members_member_changelist")
 
         # expect: confirmation view
         c = self._login("superuser")
@@ -1237,18 +1237,14 @@ class MemberAdminTestCase(AdminTestCase):
         )
         self.assertContains(response, _("Successfully requested echo from selected members."))
 
-    def test_request_echo_fail_on_missing_birthdate(self):
+        # expect: failure, a birthdate is mandatory for echo requests
         self.peter.birth_date = None
         self.peter.save()
-
-        c = self._login("superuser")
-        url = reverse("admin:members_member_changelist")
         response = c.post(
             url,
             data={"action": "request_echo", "_selected_action": [self.peter.pk]},
             follow=True,
         )
-
         self.assertContains(
             response,
             _(
@@ -1278,14 +1274,11 @@ class MemberAdminTestCase(AdminTestCase):
         response = c.get(url, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
-    def test_request_echo_view_fail_on_missing_birthdate(self):
+        # expect: failure, a birthdate is mandatory for echo requests
         self.peter.birth_date = None
         self.peter.save()
-
-        c = self._login("superuser")
         url = reverse("admin:members_member_requestecho", args=(self.peter.pk,))
         response = c.get(url, follow=True)
-
         self.assertContains(
             response,
             _(
@@ -2165,29 +2158,19 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertContains(response, _("This excursion does not have a statement."))
 
-    def test_download_seminar_vbk(self):
-        url = reverse("admin:members_freizeit_download_ljp_vbk", args=(self.ex2.pk,))
+    def test_seminar_downloads(self):
         c = self._login("superuser")
-        response = c.get(url)
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_download_seminar_report_docx(self):
-        url = reverse("admin:members_freizeit_download_ljp_report_docx", args=(self.ex2.pk,))
-        c = self._login("superuser")
-        response = c.get(url)
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_download_seminar_report_costs_and_participants(self):
-        url = reverse("admin:members_freizeit_download_ljp_costs_participants", args=(self.ex2.pk,))
-        c = self._login("superuser")
-        response = c.get(url)
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_download_ljp_proofs(self):
-        url = reverse("admin:members_freizeit_download_ljp_proofs", args=(self.ex2.pk,))
-        c = self._login("superuser")
-        response = c.get(url)
-        self.assertEqual(response.status_code, HTTPStatus.OK)
+        viewnames = [
+            "members_freizeit_download_ljp_vbk",
+            "members_freizeit_download_ljp_report_docx",
+            "members_freizeit_download_ljp_costs_participants",
+            "members_freizeit_download_ljp_proofs",
+        ]
+        for viewname in viewnames:
+            with self.subTest(viewname):
+                url = reverse(f"admin:{viewname}", args=(self.ex2.pk,))
+                response = c.get(url)
+                self.assertEqual(response.status_code, HTTPStatus.OK)
 
     @mock.patch("members.pdf.fill_pdf_form")
     def test_sjr_application_post(self, mocked_fun):
@@ -2298,99 +2281,42 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         self.assertEqual(self.st.created_by, user_with_member.member)
 
     def test_memberonlist_inline_get_formset_with_members_param(self):
-        """Test MemberOnListInline.get_formset with members query parameter."""
+        """MemberOnListInline.get_formset parses the members query parameter, and
+        tolerates it not parsing as a list of member ids."""
         c = self._login("superuser")
         url = reverse("admin:members_freizeit_add")
-        member_ids = [self.yl1.pk, self.yl2.pk]
-        import json
+        params = {
+            "a list of member ids": json.dumps([self.yl1.pk, self.yl2.pk]),
+            "invalid JSON": "invalid-json",
+            "JSON that isn't a list": json.dumps({"not": "a list"}),
+        }
+        for name, members in params.items():
+            with self.subTest(name):
+                response = c.get(f"{url}?members={members}")
+                self.assertEqual(response.status_code, HTTPStatus.OK)
 
-        members_json = json.dumps(member_ids)
-        response = c.get(f"{url}?members={members_json}")
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_memberonlist_inline_get_formset_with_invalid_json(self):
-        """Test MemberOnListInline.get_formset with invalid JSON in members parameter."""
-        c = self._login("superuser")
-        url = reverse("admin:members_freizeit_add")
-        response = c.get(f"{url}?members=invalid-json")
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_memberonlist_inline_get_formset_with_non_list_json(self):
-        """Test MemberOnListInline.get_formset with non-list JSON in members parameter."""
-        c = self._login("superuser")
-        url = reverse("admin:members_freizeit_add")
-        import json
-
-        members_json = json.dumps({"not": "a list"})
-        response = c.get(f"{url}?members={members_json}")
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_ljp_proposal_form_clean_qualification_with_staff_training(self):
-        """LJP_QUALIFICATION can only combine with LJP_STAFF_TRAINING - should pass."""
-        from members.admin import LJPProposalForm
-
-        form = LJPProposalForm(
-            data={
-                "title": "Test",
-                "goal": LJPProposal.LJP_QUALIFICATION,
-                "category": LJPProposal.LJP_STAFF_TRAINING,
-                "goal_strategy": "test",
-            }
-        )
-        self.assertTrue(form.is_valid())
-
-    def test_ljp_proposal_form_clean_qualification_with_educational_fails(self):
-        """LJP_QUALIFICATION with LJP_EDUCATIONAL - should fail validation."""
-        from members.admin import LJPProposalForm
-
-        form = LJPProposalForm(
-            data={
-                "title": "Test",
-                "goal": LJPProposal.LJP_QUALIFICATION,
-                "category": LJPProposal.LJP_EDUCATIONAL,
-                "goal_strategy": "test",
-            }
-        )
-        self.assertFalse(
-            form.is_valid(),
-            "Form should be invalid when LJP_QUALIFICATION is combined with LJP_EDUCATIONAL",
-        )
-
-    def test_ljp_proposal_form_clean_other_goals_with_educational(self):
-        """Other goals can only combine with LJP_EDUCATIONAL - should pass."""
-        from members.admin import LJPProposalForm
-
-        for goal in [
-            LJPProposal.LJP_PARTICIPATION,
-            LJPProposal.LJP_DEVELOPMENT,
-            LJPProposal.LJP_ENVIRONMENT,
-        ]:
-            form = LJPProposalForm(
-                data={
-                    "title": "Test",
-                    "goal": goal,
-                    "category": LJPProposal.LJP_EDUCATIONAL,
-                    "goal_strategy": "test",
-                }
-            )
-            self.assertTrue(form.is_valid(), f"Goal {goal} should be valid with LJP_EDUCATIONAL")
-
-    def test_ljp_proposal_form_clean_other_goals_with_staff_training_fails(self):
-        """Other goals with LJP_STAFF_TRAINING - should fail validation."""
-        from members.admin import LJPProposalForm
-
-        form = LJPProposalForm(
-            data={
-                "title": "Test",
-                "goal": LJPProposal.LJP_PARTICIPATION,
-                "category": LJPProposal.LJP_STAFF_TRAINING,
-                "goal_strategy": "test",
-            }
-        )
-        self.assertFalse(
-            form.is_valid(),
-            "Form should be invalid when other goals are combined with LJP_STAFF_TRAINING",
-        )
+    def test_ljp_proposal_form_clean_goal_category_combinations(self):
+        """LJP_QUALIFICATION may only combine with LJP_STAFF_TRAINING; every other goal
+        may only combine with LJP_EDUCATIONAL."""
+        rows = [
+            (LJPProposal.LJP_QUALIFICATION, LJPProposal.LJP_STAFF_TRAINING, True),
+            (LJPProposal.LJP_QUALIFICATION, LJPProposal.LJP_EDUCATIONAL, False),
+            (LJPProposal.LJP_PARTICIPATION, LJPProposal.LJP_EDUCATIONAL, True),
+            (LJPProposal.LJP_DEVELOPMENT, LJPProposal.LJP_EDUCATIONAL, True),
+            (LJPProposal.LJP_ENVIRONMENT, LJPProposal.LJP_EDUCATIONAL, True),
+            (LJPProposal.LJP_PARTICIPATION, LJPProposal.LJP_STAFF_TRAINING, False),
+        ]
+        for goal, category, valid in rows:
+            with self.subTest(goal=goal, category=category):
+                form = LJPProposalForm(
+                    data={
+                        "title": "Test",
+                        "goal": goal,
+                        "category": category,
+                        "goal_strategy": "test",
+                    }
+                )
+                self.assertEqual(form.is_valid(), valid, form.errors)
 
 
 class MemberNoteListAdminTestCase(AdminTestCase, PDFActionMixin):
@@ -3919,92 +3845,68 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         super().setUp(model=Group, admin=CustomGroupAdmin)
         User.objects.create_user(username="foobar", password="secret")
 
-    def test_invalid_manytomany(self):
-        # filtering a db_field with related model != Member should return the db_field unchanged
+    def test_invalid_related_model(self):
+        """Filtering a db_field whose related model != Member returns it unchanged."""
         url = reverse("admin:members_memberwaitinglist_changelist")
         request = self.factory.get(url)
         request.user = User.objects.get(username="superuser")
-        db_field = Member._meta.get_field("group")
-        member_admin = MemberAdmin(Member, AdminSite())
-        self.assertQuerySetEqual(
-            self.custom_member_admin.formfield_for_manytomany(db_field, request).queryset,
-            member_admin.formfield_for_manytomany(db_field, request).queryset,
-            ordered=False,
-        )
+        rows = [
+            (
+                "formfield_for_manytomany",
+                self.custom_member_admin,
+                MemberAdmin(Member, AdminSite()),
+                Member._meta.get_field("group"),
+            ),
+            (
+                "formfield_for_foreignkey",
+                self.admin,
+                GroupAdmin(Group, AdminSite()),
+                Group._meta.get_field("contact_email"),
+            ),
+        ]
+        for method_name, custom_admin, reference_admin, db_field in rows:
+            with self.subTest(method_name):
+                self.assertQuerySetEqual(
+                    getattr(custom_admin, method_name)(db_field, request).queryset,
+                    getattr(reference_admin, method_name)(db_field, request).queryset,
+                    ordered=False,
+                )
 
-    def test_invalid_foreignkey(self):
-        # filtering a db_field with related model != Member should return the db_field unchanged
+    def test_filter_member_field(self):
         url = reverse("admin:members_memberwaitinglist_changelist")
         request = self.factory.get(url)
-        request.user = User.objects.get(username="superuser")
-        db_field = Group._meta.get_field("contact_email")
-        gr_admin = GroupAdmin(Group, AdminSite())
-        self.assertQuerySetEqual(
-            self.admin.formfield_for_foreignkey(db_field, request).queryset,
-            gr_admin.formfield_for_foreignkey(db_field, request).queryset,
-        )
+        rows = [
+            ("formfield_for_manytomany", Group._meta.get_field("leiters")),
+            ("formfield_for_foreignkey", KlettertreffAttendee._meta.get_field("member")),
+        ]
+        for method_name, db_field in rows:
+            with self.subTest(method_name):
+                method = getattr(self.admin, method_name)
 
-    def test_filter_manytomany(self):
-        url = reverse("admin:members_memberwaitinglist_changelist")
-        request = self.factory.get(url)
+                # if user has `members.list_global_member`, the filter returns all fields
+                request.user = User.objects.get(username="superuser")
+                field = method(db_field, request)
+                self.assertQuerySetEqual(field.queryset, Member.objects.all(), ordered=False)
 
-        # if user has `members.list_global_member`, the filter returns all fields
-        request.user = User.objects.get(username="superuser")
-        field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), request)
-        self.assertQuerySetEqual(field.queryset, Member.objects.all(), ordered=False)
+                # if not, it is filtered by permissions
+                u = User.objects.get(username="standard")
+                request.user = u
+                field = method(db_field, request)
+                self.assertQuerySetEqual(
+                    field.queryset,
+                    u.member.filter_queryset_by_permissions(model=Member),
+                    ordered=False,
+                )
 
-        # if not, it is filtered by permissions
-        u = User.objects.get(username="standard")
-        request.user = u
-        field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), request)
-        self.assertQuerySetEqual(
-            field.queryset, u.member.filter_queryset_by_permissions(model=Member), ordered=False
-        )
+                # if no request is passed, no members are shown
+                field = method(db_field, None)
+                self.assertQuerySetEqual(field.queryset, Member.objects.none())
 
-        # if no request is passed, no members are shown
-        field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), None)
-        self.assertQuerySetEqual(field.queryset, Member.objects.none())
-
-        # if user has no associated member and does not have the special permission,
-        # the filter returns nothing
-        request.user = User.objects.get(username="foobar")
-        field = self.admin.formfield_for_manytomany(Group._meta.get_field("leiters"), request)
-        self.assertQuerySetEqual(field.queryset, Member.objects.none(), ordered=False)
-
-    def test_filter_foreignkey(self):
-        url = reverse("admin:members_memberwaitinglist_changelist")
-        request = self.factory.get(url)
-
-        # if user has `members.list_global_member`, the filter returns all fields
-        request.user = User.objects.get(username="superuser")
-        field = self.admin.formfield_for_foreignkey(
-            KlettertreffAttendee._meta.get_field("member"), request
-        )
-        self.assertQuerySetEqual(field.queryset, Member.objects.all(), ordered=False)
-
-        # if not, it is filtered by permissions
-        u = User.objects.get(username="standard")
-        request.user = u
-        field = self.admin.formfield_for_foreignkey(
-            KlettertreffAttendee._meta.get_field("member"), request
-        )
-        self.assertQuerySetEqual(
-            field.queryset, u.member.filter_queryset_by_permissions(model=Member), ordered=False
-        )
-
-        # if no request is passed, no members are shown
-        field = self.admin.formfield_for_foreignkey(
-            KlettertreffAttendee._meta.get_field("member"), None
-        )
-        self.assertQuerySetEqual(field.queryset, Member.objects.none())
-
-        # if user has no associated member and does not have the special permission,
-        # the filter returns nothing
-        request.user = User.objects.get(username="foobar")
-        field = self.admin.formfield_for_foreignkey(
-            KlettertreffAttendee._meta.get_field("member"), request
-        )
-        self.assertQuerySetEqual(field.queryset, Member.objects.none(), ordered=False)
+                # if user has no associated member and does not have the special
+                # permission, the filter returns nothing
+                request.user = User.objects.get(username="foobar")
+                field = method(db_field, request)
+                self.assertQuerySetEqual(field.queryset, Member.objects.none(), ordered=False)
 
 
 class ModelStrTestCase(TestCase):
