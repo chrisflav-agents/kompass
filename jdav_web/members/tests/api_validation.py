@@ -67,6 +67,15 @@ class ApiValidationTestCase(ApiTestMixin, TestCase):
         self.assertEqual(response.status_code, 422, response.content)
         self.assertIn(field, response.json()["errors"])
 
+    def assertLeaderFieldRejectsNonLeaders(self, headers, url, payload, id_key, field, model, gone):
+        """Create refuses a non-leader id; returns the id created with a real one, to PATCH."""
+        bad = self.send("post", url, {**payload, id_key: [self.plain.pk]}, headers)
+        self.assertFieldError(bad, field)
+        self.assertFalse(model.objects.filter(**gone).exists())
+        ok = self.send("post", url, {**payload, id_key: [self.leader.pk]}, headers)
+        self.assertEqual(ok.status_code, 201, ok.content)
+        return ok.json()["id"]
+
     # --- IBAN ---------------------------------------------------------------
 
     def test_member_invalid_iban_refused(self):
@@ -115,15 +124,10 @@ class ApiValidationTestCase(ApiTestMixin, TestCase):
 
     def test_group_leaders_must_be_youth_leaders(self):
         headers = self.as_user("add_group", "change_group")
-        r = self.send(
-            "post", "/api/members/groups", {"name": "Neu", "leiter_ids": [self.plain.pk]}, headers
+        self.assertLeaderFieldRejectsNonLeaders(
+            headers, "/api/members/groups", {"name": "Neu"}, "leiter_ids", "leiters", Group,
+            {"name": "Neu"}
         )
-        self.assertFieldError(r, "leiters")
-        self.assertFalse(Group.objects.filter(name="Neu").exists())
-        r = self.send(
-            "post", "/api/members/groups", {"name": "Neu", "leiter_ids": [self.leader.pk]}, headers
-        )
-        self.assertEqual(r.status_code, 201, r.content)
         url = f"/api/members/groups/{self.group.pk}"
         r = self.send("patch", url, {"leiter_ids": [self.plain.pk]}, headers)
         self.assertFieldError(r, "leiters")
@@ -158,23 +162,20 @@ class ApiValidationTestCase(ApiTestMixin, TestCase):
     def test_excursion_leaders_must_be_youth_leaders(self):
         headers = self.as_user("add_global_freizeit", "change_global_freizeit")
         url = "/api/members/excursions"
-        r = self.send("post", url, self._excursion_payload([self.plain.pk]), headers)
-        self.assertFieldError(r, "jugendleiter")
-        self.assertFalse(Freizeit.objects.filter(name="Skitour").exists())
-        r = self.send("post", url, self._excursion_payload([self.leader.pk]), headers)
-        self.assertEqual(r.status_code, 201, r.content)
-        excursion = Freizeit.objects.get(name="Skitour")
+        excursion_id = self.assertLeaderFieldRejectsNonLeaders(
+            headers, url, self._excursion_payload([]), "jugendleiter_ids", "jugendleiter",
+            Freizeit, {"name": "Skitour"},
+        )
+        excursion = Freizeit.objects.get(pk=excursion_id)
+        patch_url = f"{url}/{excursion.pk}"
         r = self.send(
-            "patch",
-            f"{url}/{excursion.pk}",
-            {"jugendleiter_ids": [self.leader.pk, self.plain.pk]},
-            headers,
+            "patch", patch_url, {"jugendleiter_ids": [self.leader.pk, self.plain.pk]}, headers
         )
         self.assertFieldError(r, "jugendleiter")
         self.assertEqual(list(excursion.jugendleiter.all()), [self.leader])
         r = self.send(
             "patch",
-            f"{url}/{excursion.pk}",
+            patch_url,
             {"jugendleiter_ids": [self.leader.pk, self.other_leader.pk]},
             headers,
         )
@@ -187,12 +188,10 @@ class ApiValidationTestCase(ApiTestMixin, TestCase):
         headers = self.as_user("add_klettertreff", "change_klettertreff")
         url = "/api/members/klettertreff"
         payload = {"location": "Halle", "group_id": self.group.pk}
-        r = self.send("post", url, {**payload, "jugendleiter_ids": [self.plain.pk]}, headers)
-        self.assertFieldError(r, "jugendleiter")
-        self.assertFalse(Klettertreff.objects.exists())
-        r = self.send("post", url, {**payload, "jugendleiter_ids": [self.leader.pk]}, headers)
-        self.assertEqual(r.status_code, 201, r.content)
-        kt = Klettertreff.objects.get()
+        kt_id = self.assertLeaderFieldRejectsNonLeaders(
+            headers, url, payload, "jugendleiter_ids", "jugendleiter", Klettertreff, {}
+        )
+        kt = Klettertreff.objects.get(pk=kt_id)
         r = self.send("patch", f"{url}/{kt.pk}", {"jugendleiter_ids": [self.plain.pk]}, headers)
         self.assertFieldError(r, "jugendleiter")
         self.assertEqual(list(kt.jugendleiter.all()), [self.leader])

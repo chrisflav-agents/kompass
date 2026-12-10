@@ -13,6 +13,7 @@ from functools import partial
 
 from contrib.testing import ApiTestMixin
 from contrib.testing import grant_permissions
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.test import TestCase
@@ -73,7 +74,7 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
         manager = grant(self.admin_user, "may_manage_all_registrations")
         reg = self.make_unconfirmed("Regone")
         r = self.client.get("/api/members/registrations", **self.auth(manager))
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(r, 200)
         self.assertIn(reg.pk, {m["id"] for m in r.json()})
 
     def test_registrations_scoped_to_led_groups(self):
@@ -81,12 +82,12 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
         in_group = self.make_unconfirmed("InGroup", group=self.group)
         elsewhere = self.make_unconfirmed("Elsewhere")
         r = self.client.get("/api/members/registrations", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(r, 200)
         ids = {m["id"] for m in r.json()}
         self.assertIn(in_group.pk, ids)
         self.assertNotIn(elsewhere.pk, ids)
 
-    # --- waiter PATCH -----------------------------------------------------
+    # --- waiter / excursion / note-list / klettertreff PATCH --------------
 
     def make_waiter(self, prename="Wait"):
         return MemberWaitingList.objects.create(
@@ -96,27 +97,6 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
             email=settings.TEST_MAIL,
             gender=DIVERSE,
         )
-
-    def test_waiter_update_authorized(self):
-        editor = grant(self.admin_user, "change_global_memberwaitinglist")
-        waiter = self.make_waiter()
-        r = self.patch("/api/members/waiters/{}".format(waiter.pk), editor, prename="Renamed")
-        self.assertEqual(r.status_code, 200, r.content)
-        waiter.refresh_from_db()
-        self.assertEqual(waiter.prename, "Renamed")
-
-    def test_waiter_update_forbidden(self):
-        waiter = self.make_waiter()
-        r = self.patch("/api/members/waiters/{}".format(waiter.pk), self.owner_user, prename="Nope")
-        self.assertEqual(r.status_code, 403)
-
-    def test_waiter_update_invalid_gender_422(self):
-        editor = grant(self.admin_user, "change_global_memberwaitinglist")
-        waiter = self.make_waiter()
-        r = self.patch("/api/members/waiters/{}".format(waiter.pk), editor, gender=99)
-        self.assertEqual(r.status_code, 422)
-
-    # --- excursion PATCH + approval gating --------------------------------
 
     def make_excursion(self, leader=None):
         excursion = Freizeit.objects.create(
@@ -129,53 +109,92 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
             excursion.jugendleiter.add(leader)
         return excursion
 
-    def test_excursion_update_base_field_authorized(self):
-        excursion = self.make_excursion(leader=self.owner)
-        r = self.patch(
-            "/api/members/excursions/{}".format(excursion.pk),
-            self.owner_user,
-            name="Watzmann",
+    def make_klettertreff(self):
+        return Klettertreff.objects.create(
+            group=self.group, date=timezone.now().date(), location="Hall", topic="Bouldern"
         )
-        self.assertEqual(r.status_code, 200, r.content)
-        excursion.refresh_from_db()
-        self.assertEqual(excursion.name, "Watzmann")
 
-    def test_excursion_update_forbidden_for_non_leader(self):
+    def test_resource_update_authorized_and_forbidden(self):
+        # Each PATCH route added for admin parity is gated on its own
+        # permission, except the excursion: that one gates on leading it.
+        waiter = self.make_waiter()
         excursion = self.make_excursion(leader=self.owner)
-        r = self.patch(
-            "/api/members/excursions/{}".format(excursion.pk),
-            self.other_user,
-            name="Nope",
-        )
-        self.assertEqual(r.status_code, 403)
+        notelist = MemberNoteList.objects.create(title="Old", date=timezone.now().date())
+        kt = self.make_klettertreff()
+        # (label, path, forbidden user, authorized-user factory, payload, object, field)
+        cases = [
+            (
+                "waiter",
+                "/api/members/waiters/{}".format(waiter.pk),
+                self.owner_user,
+                lambda: grant(self.admin_user, "change_global_memberwaitinglist"),
+                {"prename": "Renamed"},
+                waiter,
+            ),
+            (
+                "excursion",
+                "/api/members/excursions/{}".format(excursion.pk),
+                self.other_user,
+                lambda: self.owner_user,
+                {"name": "Watzmann"},
+                excursion,
+            ),
+            (
+                "note_list",
+                "/api/members/note-lists/{}".format(notelist.pk),
+                self.owner_user,
+                lambda: grant(self.admin_user, "change_membernotelist"),
+                {"title": "New"},
+                notelist,
+            ),
+            (
+                "klettertreff",
+                "/api/members/klettertreff/{}".format(kt.pk),
+                self.owner_user,
+                lambda: grant(self.admin_user, "change_klettertreff"),
+                {"topic": "Toprope"},
+                kt,
+            ),
+        ]
+        for label, path, forbidden_user, authorized_user, payload, obj in cases:
+            with isolated_subtest(self, label=label):
+                r = self.patch(path, forbidden_user, **payload)
+                self.assertStatus(r, 403)
+                r = self.patch(path, authorized_user(), **payload)
+                self.assertStatus(r, 200)
+                obj.refresh_from_db()
+                (field, expected), = payload.items()
+                self.assertEqual(getattr(obj, field), expected)
 
-    def test_excursion_approval_requires_permission(self):
+    def test_waiter_update_invalid_gender_422(self):
+        editor = grant(self.admin_user, "change_global_memberwaitinglist")
+        waiter = self.make_waiter()
+        r = self.patch("/api/members/waiters/{}".format(waiter.pk), editor, gender=99)
+        self.assertStatus(r, 422)
+
+    # --- excursion approval gating -----------------------------------------
+
+    def test_excursion_approval_needs_both_view_and_manage_permission(self):
+        # The admin hid approved/approval_comments without view_approval_excursion,
+        # so neither permission alone is enough, however else the caller is
+        # permissioned -- even the leader who may change the excursion's base fields.
         excursion = self.make_excursion(leader=self.owner)
-        # Leader may change base fields but not the approval fields.
-        r = self.patch(
-            "/api/members/excursions/{}".format(excursion.pk),
-            self.owner_user,
-            approved=True,
-        )
-        self.assertEqual(r.status_code, 403)
+        url = "/api/members/excursions/{}".format(excursion.pk)
+        insufficient = [(), ("manage_approval_excursion",), ("view_approval_excursion",)]
+        for codenames in insufficient:
+            with isolated_subtest(self, codenames=codenames):
+                actor = grant(self.owner_user, *codenames) if codenames else self.owner_user
+                for field, value in (("approved", True), ("approval_comments", "ok")):
+                    r = self.patch(url, actor, **{field: value})
+                    self.assertStatus(r, 403)
+                excursion.refresh_from_db()
+                self.assertIsNone(excursion.approved)
+                self.assertEqual(excursion.approval_comments, "")
         approver = grant(self.owner_user, "manage_approval_excursion", "view_approval_excursion")
-        r = self.patch("/api/members/excursions/{}".format(excursion.pk), approver, approved=True)
-        self.assertEqual(r.status_code, 200, r.content)
+        r = self.patch(url, approver, approved=True)
+        self.assertStatus(r, 200)
         excursion.refresh_from_db()
         self.assertTrue(excursion.approved)
-
-    def test_excursion_approval_write_requires_view_permission(self):
-        # The admin hid approved/approval_comments without view_approval_excursion,
-        # so a manager who cannot view them must not change them either.
-        excursion = self.make_excursion(leader=self.owner)
-        manager = grant(self.owner_user, "manage_approval_excursion")
-        url = "/api/members/excursions/{}".format(excursion.pk)
-        for field, value in (("approved", True), ("approval_comments", "ok")):
-            r = self.patch(url, manager, **{field: value})
-            self.assertEqual(r.status_code, 403, field)
-        excursion.refresh_from_db()
-        self.assertIsNone(excursion.approved)
-        self.assertEqual(excursion.approval_comments, "")
 
     def test_excursion_extra_youth_leaders_need_only_the_change_permission(self):
         # FreizeitAdmin's field permissions leave approved_extra_youth_leader_count
@@ -183,84 +202,43 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
         excursion = self.make_excursion(leader=self.owner)
         url = "/api/members/excursions/{}".format(excursion.pk)
         r = self.patch(url, self.owner_user, approved_extra_youth_leader_count=2)
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertStatus(r, 200)
         excursion.refresh_from_db()
         self.assertEqual(excursion.approved_extra_youth_leader_count, 2)
         r = self.patch(url, self.other_user, approved_extra_youth_leader_count=3)
-        self.assertEqual(r.status_code, 403, r.content)
+        self.assertStatus(r, 403)
         excursion.refresh_from_db()
         self.assertEqual(excursion.approved_extra_youth_leader_count, 2)
 
-    def test_excursion_approval_write_requires_manage_permission(self):
-        excursion = self.make_excursion(leader=self.owner)
-        viewer = grant(self.owner_user, "view_approval_excursion")
-        url = "/api/members/excursions/{}".format(excursion.pk)
-        for field, value in (("approved", True), ("approval_comments", "ok")):
-            r = self.patch(url, viewer, **{field: value})
-            self.assertEqual(r.status_code, 403, field)
-        excursion.refresh_from_db()
-        self.assertIsNone(excursion.approved)
-
-    # --- note-list PATCH --------------------------------------------------
-
-    def test_note_list_update_authorized(self):
-        editor = grant(self.admin_user, "change_membernotelist")
-        notelist = MemberNoteList.objects.create(title="Old", date=timezone.now().date())
-        r = self.patch("/api/members/note-lists/{}".format(notelist.pk), editor, title="New")
-        self.assertEqual(r.status_code, 200, r.content)
-        notelist.refresh_from_db()
-        self.assertEqual(notelist.title, "New")
-
-    def test_note_list_update_forbidden(self):
-        notelist = MemberNoteList.objects.create(title="Old", date=timezone.now().date())
-        r = self.patch(
-            "/api/members/note-lists/{}".format(notelist.pk), self.owner_user, title="New"
-        )
-        self.assertEqual(r.status_code, 403)
-
-    # --- klettertreff PATCH -----------------------------------------------
-
-    def make_klettertreff(self):
-        return Klettertreff.objects.create(
-            group=self.group, date=timezone.now().date(), location="Hall", topic="Bouldern"
-        )
-
-    def test_klettertreff_update_authorized(self):
-        editor = grant(self.admin_user, "change_klettertreff")
-        kt = self.make_klettertreff()
-        r = self.patch("/api/members/klettertreff/{}".format(kt.pk), editor, topic="Toprope")
-        self.assertEqual(r.status_code, 200, r.content)
-        kt.refresh_from_db()
-        self.assertEqual(kt.topic, "Toprope")
-
-    def test_klettertreff_update_forbidden(self):
-        kt = self.make_klettertreff()
-        r = self.patch("/api/members/klettertreff/{}".format(kt.pk), self.owner_user, topic="Nope")
-        self.assertEqual(r.status_code, 403)
-
     # --- member per-field permission gates --------------------------------
 
-    def test_member_group_change_requires_permission(self):
-        # The owner may change themselves (change_obj) but not the group field.
-        r = self.patch(
-            "/api/members/{}".format(self.owner.pk),
-            self.owner_user,
-            group_ids=[self.group.pk],
-        )
-        self.assertEqual(r.status_code, 403)
-        allowed = grant(self.owner_user, "may_change_member_group")
-        r = self.patch("/api/members/{}".format(self.owner.pk), allowed, group_ids=[self.group.pk])
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual({g.pk for g in self.owner.group.all()}, {self.group.pk})
-
-    def test_member_organizational_change_requires_permission(self):
-        r = self.patch("/api/members/{}".format(self.owner.pk), self.owner_user, has_key=True)
-        self.assertEqual(r.status_code, 403)
-        allowed = grant(self.owner_user, "may_change_organizationals")
-        r = self.patch("/api/members/{}".format(self.owner.pk), allowed, has_key=True)
-        self.assertEqual(r.status_code, 200, r.content)
-        self.owner.refresh_from_db()
-        self.assertTrue(self.owner.has_key)
+    def test_member_per_field_permission_gates(self):
+        path = "/api/members/{}".format(self.owner.pk)
+        # (label, payload, permission, check after the authorized PATCH)
+        cases = [
+            (
+                "group",
+                {"group_ids": [self.group.pk]},
+                "may_change_member_group",
+                lambda: {g.pk for g in self.owner.group.all()} == {self.group.pk},
+            ),
+            (
+                "organizational",
+                {"has_key": True},
+                "may_change_organizationals",
+                lambda: self.owner.has_key is True,
+            ),
+        ]
+        for label, payload, codename, check in cases:
+            with isolated_subtest(self, label=label):
+                # The owner may change themselves (change_obj), but not this field.
+                r = self.patch(path, self.owner_user, **payload)
+                self.assertStatus(r, 403)
+                allowed = grant(self.owner_user, codename)
+                r = self.patch(path, allowed, **payload)
+                self.assertStatus(r, 200)
+                self.owner.refresh_from_db()
+                self.assertTrue(check())
 
     def test_member_expanded_scalar_update(self):
         r = self.patch(
@@ -269,7 +247,7 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
             dav_badge_no="12345",
             climbing_badge="Toprope",
         )
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertStatus(r, 200)
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.dav_badge_no, "12345")
         self.assertEqual(self.owner.climbing_badge, "Toprope")
@@ -289,57 +267,53 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
             category_id=cat_b.pk,
             activity_ids=[activity.pk],
         )
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertStatus(r, 200)
         training.refresh_from_db()
         self.assertEqual(training.category_id, cat_b.pk)
         self.assertEqual({a.pk for a in training.activity.all()}, {activity.pk})
 
     # --- selector category CRUD -------------------------------------------
 
-    def test_activity_categories_list_requires_permission(self):
+    def test_selector_category_list_requires_permission(self):
         ActivityCategory.objects.create(name="Klettern", ljp_category="Klettern", description="x")
-        r = self.client.get("/api/members/activity-categories", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 403)
-        viewer = grant(self.owner_user, "view_activitycategory")
-        r = self.client.get("/api/members/activity-categories", **self.auth(viewer))
-        self.assertEqual(r.status_code, 200)
-        self.assertTrue(any(c["name"] == "Klettern" for c in r.json()))
-
-    def test_activity_category_create_and_validation(self):
-        creator = grant(self.owner_user, "add_activitycategory")
-        r = self.client.post(
-            "/api/members/activity-categories",
-            data={"name": "Ski", "ljp_category": "Winter", "description": "d"},
-            content_type="application/json",
-            **self.auth(creator),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertTrue(ActivityCategory.objects.filter(name="Ski").exists())
-
-    def test_activity_category_create_invalid_choice_422(self):
-        creator = grant(self.owner_user, "add_activitycategory")
-        r = self.client.post(
-            "/api/members/activity-categories",
-            data={"name": "Bad", "ljp_category": "NotAChoice", "description": "d"},
-            content_type="application/json",
-            **self.auth(creator),
-        )
-        self.assertEqual(r.status_code, 422)
-
-    def test_training_categories_list_requires_permission(self):
         TrainingCategory.objects.create(name="Grundkurs", permission_needed=False)
-        r = self.client.get("/api/members/training-categories", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 403)
-        viewer = grant(self.owner_user, "view_trainingcategory")
-        r = self.client.get("/api/members/training-categories", **self.auth(viewer))
-        self.assertEqual(r.status_code, 200)
-        self.assertTrue(any(c["name"] == "Grundkurs" for c in r.json()))
+        cases = [
+            ("/api/members/activity-categories", "view_activitycategory", "Klettern"),
+            ("/api/members/training-categories", "view_trainingcategory", "Grundkurs"),
+        ]
+        for path, codename, name in cases:
+            with self.subTest(path):
+                r = self.client.get(path, **self.auth(self.owner_user))
+                self.assertStatus(r, 403)
+                viewer = grant(self.owner_user, codename)
+                r = self.client.get(path, **self.auth(viewer))
+                self.assertStatus(r, 200)
+                self.assertTrue(any(c["name"] == name for c in r.json()))
+
+    def test_activity_category_create_validates_the_choice_field(self):
+        creator = grant(self.owner_user, "add_activitycategory")
+        cases = [
+            ({"name": "Ski", "ljp_category": "Winter", "description": "d"}, 201),
+            ({"name": "Bad", "ljp_category": "NotAChoice", "description": "d"}, 422),
+        ]
+        for payload, status in cases:
+            with isolated_subtest(self, name=payload["name"]):
+                r = self.client.post(
+                    "/api/members/activity-categories",
+                    data=payload,
+                    content_type="application/json",
+                    **self.auth(creator),
+                )
+                self.assertStatus(r, status)
+                self.assertEqual(
+                    ActivityCategory.objects.filter(name=payload["name"]).exists(), status == 201
+                )
 
     # --- enums ------------------------------------------------------------
 
     def test_member_enums_lists_gender_choices(self):
         r = self.client.get("/api/members/enums", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(r, 200)
         body = r.json()
         self.assertIn("gender", body)
         self.assertEqual(
@@ -352,7 +326,7 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
     def test_activity_enums_lists_all_fields(self):
         # Any authenticated user may read this static metadata, like ``/enums``.
         r = self.client.get("/api/members/activities/enums", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertStatus(r, 200)
         body = r.json()
         self.assertEqual(
             set(body.keys()),
@@ -386,14 +360,14 @@ class MembersApiParityTestCase(ApiTestMixin, TestCase):
 
     def test_member_brief_exposes_admin_columns(self):
         r = self.client.get("/api/members/", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(r, 200)
         row = next(m for m in r.json() if m["id"] == self.owner.pk)
         for key in ("birth_date", "email", "phone_number", "echoed", "age", "activity_score"):
             self.assertIn(key, row)
 
     def test_member_detail_exposes_expanded_fields(self):
         r = self.client.get("/api/members/{}".format(self.owner.pk), **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(r, 200)
         body = r.json()
         for key in (
             "gender_display",
