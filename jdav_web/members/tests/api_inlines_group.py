@@ -10,6 +10,7 @@ from functools import partial
 
 from contrib.testing import ApiTestMixin
 from contrib.testing import grant_permissions
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.test import TestCase
@@ -51,101 +52,94 @@ class GroupInlineApiTestCase(ApiTestMixin, TestCase):
         cls.waiter = MemberWaitingList.objects.create(
             prename="Wanda", lastname="Waiter", gender=DIVERSE, email=settings.TEST_MAIL
         )
+        cls.group_url = "/api/members/groups/{}/registration-passwords".format(cls.group.pk)
+        cls.acl_url = "/api/members/groups/{}/permission-groups".format(cls.group.pk)
+        cls.attendees_url = "/api/members/klettertreff/{}/attendees".format(cls.klettertreff.pk)
+        cls.invitations_url = "/api/members/waiters/{}/invitations".format(cls.waiter.pk)
 
     # --- registration passwords -------------------------------------------
 
-    def test_create_registration_password_authorized(self):
-        r = self.client.post(
-            "/api/members/groups/{}/registration-passwords".format(self.group.pk),
-            data={"password": "spring2026"},
-            content_type="application/json",
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 201)
-        self.assertTrue(
-            RegistrationPassword.objects.filter(group=self.group, password="spring2026").exists()
-        )
+    def test_registration_password_create_authorized_forbidden_and_duplicate(self):
+        for user, status in [(self.editor_user, 201), (self.plain_user, 403)]:
+            with isolated_subtest(self, user=user.username, status=status):
+                r = self.call("post", self.group_url, user=user, data={"password": "spring2026"})
+                self.assertStatus(r, status)
+                self.assertEqual(
+                    RegistrationPassword.objects.filter(
+                        group=self.group, password="spring2026"
+                    ).exists(),
+                    status == 201,
+                )
 
-    def test_create_registration_password_forbidden(self):
-        r = self.client.post(
-            "/api/members/groups/{}/registration-passwords".format(self.group.pk),
-            data={"password": "spring2026"},
-            content_type="application/json",
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
-
-    def test_create_registration_password_duplicate_422(self):
         RegistrationPassword.objects.create(group=self.group, password="dup")
-        r = self.client.post(
-            "/api/members/groups/{}/registration-passwords".format(self.group.pk),
-            data={"password": "dup"},
-            content_type="application/json",
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 422)
+        r = self.call("post", self.group_url, user=self.editor_user, data={"password": "dup"})
+        self.assertStatus(r, 422)
 
     def test_list_registration_passwords_authorized(self):
         RegistrationPassword.objects.create(group=self.group, password="one")
-        r = self.client.get(
-            "/api/members/groups/{}/registration-passwords".format(self.group.pk),
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 200)
+        r = self.assertStatus(self.call("get", self.group_url, user=self.editor_user), 200)
         self.assertEqual([p["password"] for p in r.json()], ["one"])
 
     def test_delete_registration_password_authorized(self):
         password = RegistrationPassword.objects.create(group=self.group, password="gone")
-        r = self.client.delete(
-            "/api/members/registration-passwords/{}".format(password.pk),
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 204)
+        url = "/api/members/registration-passwords/{}".format(password.pk)
+        self.assertStatus(self.call("delete", url, user=self.editor_user), 204)
         self.assertFalse(RegistrationPassword.objects.filter(pk=password.pk).exists())
+
+    def test_update_registration_password(self):
+        password = RegistrationPassword.objects.create(group=self.group, password="alt")
+        other_group = Group.objects.create(name="Gemsen", year_from=2012, year_to=2016)
+        url = "/api/members/registration-passwords/{}".format(password.pk)
+        r = self.call(
+            "patch",
+            url,
+            user=self.editor_user,
+            data={"password": "neu2026", "group_id": other_group.pk},
+        )
+        self.assertStatus(r, 200)
+        password.refresh_from_db()
+        self.assertEqual(password.password, "neu2026")
+        self.assertEqual(password.group, other_group)
+
+    def test_update_registration_password_forbidden(self):
+        password = RegistrationPassword.objects.create(group=self.group, password="alt")
+        url = "/api/members/registration-passwords/{}".format(password.pk)
+        r = self.call("patch", url, user=self.plain_user, data={"password": "fremd"})
+        self.assertStatus(r, 403)
+        password.refresh_from_db()
+        self.assertEqual(password.password, "alt")
 
     # --- group permission ACL (SENSITIVE) ---------------------------------
 
-    def test_create_permission_group_authorized(self):
-        r = self.client.post(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            data={"view_member_ids": [self.plain.pk]},
-            content_type="application/json",
-            **self.auth(self.editor_user),
+    def test_create_permission_group_authorized_forbidden_and_duplicate(self):
+        r = self.call(
+            "post", self.acl_url, user=self.plain_user, data={"view_member_ids": [self.plain.pk]}
         )
-        self.assertEqual(r.status_code, 201)
+        self.assertStatus(r, 403)
+        self.assertFalse(PermissionGroup.objects.filter(group=self.group).exists())
+
+        r = self.call(
+            "post",
+            self.acl_url,
+            user=self.editor_user,
+            data={"view_member_ids": [self.plain.pk]},
+        )
+        self.assertStatus(r, 201)
         permission_group = PermissionGroup.objects.get(group=self.group)
         self.assertEqual(
             list(permission_group.view_members.values_list("id", flat=True)), [self.plain.pk]
         )
 
-    def test_create_permission_group_forbidden(self):
-        r = self.client.post(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            data={"view_member_ids": [self.plain.pk]},
-            content_type="application/json",
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
-
-    def test_create_permission_group_duplicate_422(self):
-        PermissionGroup.objects.create(group=self.group)
-        r = self.client.post(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            data={},
-            content_type="application/json",
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 422)
+        r = self.call("post", self.acl_url, user=self.editor_user, data={})
+        self.assertStatus(r, 422)
 
     def test_update_permission_group_authorized(self):
         permission_group = PermissionGroup.objects.create(group=self.group)
-        r = self.client.patch(
-            "/api/members/permission-groups/{}".format(permission_group.pk),
-            data={"change_member_ids": [self.editor.pk]},
-            content_type="application/json",
-            **self.auth(self.editor_user),
+        url = "/api/members/permission-groups/{}".format(permission_group.pk)
+        r = self.call(
+            "patch", url, user=self.editor_user, data={"change_member_ids": [self.editor.pk]}
         )
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(r, 200)
         self.assertEqual(
             list(permission_group.change_members.values_list("id", flat=True)), [self.editor.pk]
         )
@@ -155,164 +149,87 @@ class GroupInlineApiTestCase(ApiTestMixin, TestCase):
         viewer_user, _viewer = make_member_user("viewer")
         viewer_user = grant(viewer_user, "view_group")
         PermissionGroup.objects.create(group=self.group)
-        r = self.client.get(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            **self.auth(viewer_user),
-        )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(self.call("get", self.acl_url, user=viewer_user), 403)
 
     def test_permission_group_needs_model_permissions(self):
         # Changing the group is not enough: like the admin inline, the ACL also
         # needs the PermissionGroup model permission for the operation.
         group_editor, _group_editor = make_member_user("groupeditor")
         group_editor = grant(group_editor, "view_group", "change_group")
-        r = self.client.get(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            **self.auth(group_editor),
-        )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(self.call("get", self.acl_url, user=group_editor), 403)
 
-        r = self.client.post(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            data={"change_member_ids": [self.plain.pk]},
-            content_type="application/json",
-            **self.auth(group_editor),
+        r = self.call(
+            "post", self.acl_url, user=group_editor, data={"change_member_ids": [self.plain.pk]}
         )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(r, 403)
         self.assertFalse(PermissionGroup.objects.filter(group=self.group).exists())
 
         permission_group = PermissionGroup.objects.create(group=self.group)
-        r = self.client.patch(
-            "/api/members/permission-groups/{}".format(permission_group.pk),
-            data={"change_member_ids": [self.plain.pk]},
-            content_type="application/json",
-            **self.auth(group_editor),
+        pg_url = "/api/members/permission-groups/{}".format(permission_group.pk)
+        r = self.call(
+            "patch", pg_url, user=group_editor, data={"change_member_ids": [self.plain.pk]}
         )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(r, 403)
         self.assertEqual(list(permission_group.change_members.all()), [])
 
-        r = self.client.delete(
-            "/api/members/permission-groups/{}".format(permission_group.pk),
-            **self.auth(group_editor),
-        )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(self.call("delete", pg_url, user=group_editor), 403)
+        self.assertTrue(PermissionGroup.objects.filter(pk=permission_group.pk).exists())
+
+    def test_list_and_delete_permission_group(self):
+        permission_group = PermissionGroup.objects.create(group=self.group)
+        pg_url = "/api/members/permission-groups/{}".format(permission_group.pk)
+        listed = self.assertStatus(self.call("get", self.acl_url, user=self.editor_user), 200)
+        self.assertIn(permission_group.pk, {row["id"] for row in listed.json()})
+
+        self.assertStatus(self.call("delete", pg_url, user=self.editor_user), 204)
+        self.assertFalse(PermissionGroup.objects.filter(pk=permission_group.pk).exists())
+
+    def test_delete_permission_group_forbidden(self):
+        # These rows grant object permissions, so the gate matters here.
+        permission_group = PermissionGroup.objects.create(group=self.group)
+        pg_url = "/api/members/permission-groups/{}".format(permission_group.pk)
+        self.assertStatus(self.call("delete", pg_url, user=self.plain_user), 403)
         self.assertTrue(PermissionGroup.objects.filter(pk=permission_group.pk).exists())
 
     # --- klettertreff attendees -------------------------------------------
 
-    def test_add_klettertreff_attendee_authorized(self):
-        r = self.client.post(
-            "/api/members/klettertreff/{}/attendees".format(self.klettertreff.pk),
-            data={"member_id": self.plain.pk},
-            content_type="application/json",
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 201)
-        self.assertTrue(
-            KlettertreffAttendee.objects.filter(
-                klettertreff=self.klettertreff, member=self.plain
-            ).exists()
-        )
-
-    def test_add_klettertreff_attendee_forbidden(self):
-        r = self.client.post(
-            "/api/members/klettertreff/{}/attendees".format(self.klettertreff.pk),
-            data={"member_id": self.plain.pk},
-            content_type="application/json",
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
+    def test_klettertreff_attendee_add_authorized_and_forbidden(self):
+        for user, status in [(self.plain_user, 403), (self.editor_user, 201)]:
+            with isolated_subtest(self, user=user.username, status=status):
+                r = self.call(
+                    "post", self.attendees_url, user=user, data={"member_id": self.plain.pk}
+                )
+                self.assertStatus(r, status)
+                self.assertEqual(
+                    KlettertreffAttendee.objects.filter(
+                        klettertreff=self.klettertreff, member=self.plain
+                    ).exists(),
+                    status == 201,
+                )
 
     def test_list_klettertreff_attendees_authorized(self):
         KlettertreffAttendee.objects.create(klettertreff=self.klettertreff, member=self.plain)
-        r = self.client.get(
-            "/api/members/klettertreff/{}/attendees".format(self.klettertreff.pk),
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 200)
+        r = self.assertStatus(self.call("get", self.attendees_url, user=self.editor_user), 200)
         self.assertEqual([a["member"]["id"] for a in r.json()], [self.plain.pk])
 
     def test_remove_klettertreff_attendee_authorized(self):
         attendee = KlettertreffAttendee.objects.create(
             klettertreff=self.klettertreff, member=self.plain
         )
-        r = self.client.delete(
-            "/api/members/attendees/{}".format(attendee.pk), **self.auth(self.editor_user)
-        )
-        self.assertEqual(r.status_code, 204)
+        url = "/api/members/attendees/{}".format(attendee.pk)
+        self.assertStatus(self.call("delete", url, user=self.editor_user), 204)
         self.assertFalse(KlettertreffAttendee.objects.filter(pk=attendee.pk).exists())
 
     # --- waiter invitations (read-only) -----------------------------------
 
-    def test_list_waiter_invitations_authorized(self):
+    def test_list_waiter_invitations_authorized_and_forbidden(self):
         invitation = InvitationToGroup.objects.create(waiter=self.waiter, group=self.group)
-        r = self.client.get(
-            "/api/members/waiters/{}/invitations".format(self.waiter.pk),
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 200)
+
+        self.assertStatus(self.call("get", self.invitations_url, user=self.plain_user), 403)
+
+        r = self.assertStatus(self.call("get", self.invitations_url, user=self.editor_user), 200)
         body = r.json()
         self.assertEqual([i["id"] for i in body], [invitation.pk])
         self.assertEqual(body[0]["group"]["id"], self.group.pk)
         self.assertEqual(body[0]["status_code"], "undecided")
         self.assertIsNone(body[0]["confirmed_at"])
-
-    def test_list_waiter_invitations_forbidden(self):
-        InvitationToGroup.objects.create(waiter=self.waiter, group=self.group)
-        r = self.client.get(
-            "/api/members/waiters/{}/invitations".format(self.waiter.pk),
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
-
-    def test_update_registration_password(self):
-        password = RegistrationPassword.objects.create(group=self.group, password="alt")
-        other_group = Group.objects.create(name="Gemsen", year_from=2012, year_to=2016)
-        r = self.client.patch(
-            "/api/members/registration-passwords/{}".format(password.pk),
-            data={"password": "neu2026", "group_id": other_group.pk},
-            content_type="application/json",
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        password.refresh_from_db()
-        self.assertEqual(password.password, "neu2026")
-        self.assertEqual(password.group, other_group)
-
-    def test_update_registration_password_forbidden(self):
-        password = RegistrationPassword.objects.create(group=self.group, password="alt")
-        r = self.client.patch(
-            "/api/members/registration-passwords/{}".format(password.pk),
-            data={"password": "fremd"},
-            content_type="application/json",
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
-        password.refresh_from_db()
-        self.assertEqual(password.password, "alt")
-
-    def test_list_and_delete_permission_group(self):
-        permission_group = PermissionGroup.objects.create(group=self.group)
-        listed = self.client.get(
-            "/api/members/groups/{}/permission-groups".format(self.group.pk),
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(listed.status_code, 200, listed.content)
-        self.assertIn(permission_group.pk, {row["id"] for row in listed.json()})
-
-        r = self.client.delete(
-            "/api/members/permission-groups/{}".format(permission_group.pk),
-            **self.auth(self.editor_user),
-        )
-        self.assertEqual(r.status_code, 204, r.content)
-        self.assertFalse(PermissionGroup.objects.filter(pk=permission_group.pk).exists())
-
-    def test_delete_permission_group_forbidden(self):
-        # These rows grant object permissions, so the gate matters here.
-        permission_group = PermissionGroup.objects.create(group=self.group)
-        r = self.client.delete(
-            "/api/members/permission-groups/{}".format(permission_group.pk),
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertTrue(PermissionGroup.objects.filter(pk=permission_group.pk).exists())
