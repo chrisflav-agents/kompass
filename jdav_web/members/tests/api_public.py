@@ -14,6 +14,7 @@ from unittest import skipUnless
 
 from contrib.testing import body
 from contrib.testing import html_upload
+from contrib.testing import isolated_subtest
 from contrib.testing import PDF_BYTES
 from contrib.testing import pdf_upload
 from django.conf import settings
@@ -48,6 +49,9 @@ HAS_PDFLATEX = shutil.which("pdflatex") is not None
 
 
 class PublicEchoApiTestCase(TestCase):
+    URL = BASE + "/echo/echokey123"
+    PREFILL_URL = URL + "/prefill"
+
     @classmethod
     def setUpTestData(cls):
         cls.member = Member.objects.create(
@@ -63,50 +67,38 @@ class PublicEchoApiTestCase(TestCase):
         cls.password = cls.member.echo_password
 
     def test_verify_valid_key(self):
-        r = self.client.get("{}/echo/{}".format(BASE, self.member.echo_key))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(r.json()["valid"])
 
-    def test_verify_invalid_key(self):
-        r = self.client.get("{}/echo/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
-
     def test_no_auth_required(self):
         # No Authorization header at all still succeeds (auth=None).
-        r = self.client.get("{}/echo/{}".format(BASE, self.member.echo_key))
-        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.client.get(self.URL).status_code, 200)
 
     def test_prefill_correct_password(self):
-        r = json_post(
-            self.client,
-            "{}/echo/{}/prefill".format(BASE, self.member.echo_key),
-            {"password": self.password},
-        )
+        r = json_post(self.client, self.PREFILL_URL, {"password": self.password})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["member"]["prename"], "Echo")
 
-    def test_prefill_wrong_password(self):
-        r = json_post(
-            self.client,
-            "{}/echo/{}/prefill".format(BASE, self.member.echo_key),
-            {"password": "wrong"},
-        )
-        self.assertEqual(r.status_code, 422)
+    def test_prefill_rejected(self):
+        cases = [
+            ("wrong password", {"password": "wrong"}, lambda: None),
+            ("expired key", {"password": self.password}, self._expire),
+        ]
+        for name, payload, setup in cases:
+            with isolated_subtest(self, case=name):
+                setup()
+                r = json_post(self.client, self.PREFILL_URL, payload)
+                self.assertEqual(r.status_code, 422, r.content)
 
-    def test_prefill_expired_key(self):
+    def _expire(self):
         self.member.echo_expire = timezone.now() - datetime.timedelta(days=1)
         self.member.save()
-        r = json_post(
-            self.client,
-            "{}/echo/{}/prefill".format(BASE, self.member.echo_key),
-            {"password": self.password},
-        )
-        self.assertEqual(r.status_code, 422)
 
     def test_submit_updates_member_and_contacts(self):
         r = json_post(
             self.client,
-            "{}/echo/{}".format(BASE, self.member.echo_key),
+            self.URL,
             {
                 "password": self.password,
                 "prename": "Echo",
@@ -145,63 +137,30 @@ class PublicEchoApiTestCase(TestCase):
         payload.update(overrides)
         return payload
 
-    def test_submit_wrong_password(self):
-        r = json_post(
-            self.client,
-            "{}/echo/{}".format(BASE, self.member.echo_key),
-            self._submit_payload(password="falsch"),
-        )
-        self.assertEqual(r.status_code, 422, r.content)
-        self.member.refresh_from_db()
-        # `echoed` defaults to True, so the tell is that nothing was written.
-        self.assertEqual(self.member.town, "")
-
-    def test_submit_expired_key(self):
-        self.member.echo_expire = timezone.now() - datetime.timedelta(days=1)
-        self.member.save()
-        r = json_post(
-            self.client,
-            "{}/echo/{}".format(BASE, self.member.echo_key),
-            self._submit_payload(),
-        )
-        self.assertEqual(r.status_code, 422, r.content)
-        self.member.refresh_from_db()
-        self.assertEqual(self.member.town, "")
-
-    def test_submit_without_emergency_contacts(self):
-        r = json_post(
-            self.client,
-            "{}/echo/{}".format(BASE, self.member.echo_key),
-            self._submit_payload(emergency_contacts=[]),
-        )
-        self.assertEqual(r.status_code, 422, r.content)
+    def test_submit_rejected_payloads(self):
+        # `echoed` defaults to True, so the tell that nothing was written is
+        # an unchanged `town`.
+        cases = [
+            ("wrong password", self._submit_payload(password="falsch"), lambda: None),
+            ("expired key", self._submit_payload(), self._expire),
+            ("no emergency contacts", self._submit_payload(emergency_contacts=[]), lambda: None),
+        ]
+        for name, payload, setup in cases:
+            with isolated_subtest(self, case=name):
+                setup()
+                r = json_post(self.client, self.URL, payload)
+                self.assertEqual(r.status_code, 422, r.content)
+                self.member.refresh_from_db()
+                self.assertEqual(self.member.town, "")
 
     def test_submit_with_a_registration_form_already_on_file(self):
         # The other arm of the success response: nothing left to upload, so the
         # caller is not pointed at the upload flow.
         self.member.registration_form = pdf_upload("anmeldung.pdf")
         self.member.save()
-        r = json_post(
-            self.client,
-            "{}/echo/{}".format(BASE, self.member.echo_key),
-            self._submit_payload(),
-        )
+        r = json_post(self.client, self.URL, self._submit_payload())
         self.assertEqual(r.status_code, 200, r.content)
         self.assertFalse(r.json()["needs_registration_form_upload"])
-
-    def test_submit_invalid_key(self):
-        r = json_post(
-            self.client,
-            "{}/echo/nope".format(BASE),
-            {
-                "password": self.password,
-                "prename": "Echo",
-                "lastname": "Test",
-                "gender": DIVERSE,
-                "emergency_contacts": CONTACTS,
-            },
-        )
-        self.assertEqual(r.status_code, 404)
 
 
 class PublicRegisterApiTestCase(TestCase):
@@ -276,17 +235,13 @@ class PublicInvitedRegistrationApiTestCase(TestCase):
         self.assertEqual(body["group"]["name"], "Alpenfuechse")
         self.assertEqual(body["member"]["prename"], "Invited")
 
-    def test_prefill_invalid_key(self):
-        r = self.client.get("{}/invited-registration/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
-
     def test_prefill_expired_invitation(self):
         self.invitation.date = (timezone.now() - datetime.timedelta(days=40)).date()
         self.invitation.save()
         r = self.client.get("{}/invited-registration/{}".format(BASE, self.invitation.key))
         self.assertEqual(r.status_code, 422)
 
-    def test_submit_registers_into_group(self):
+    def _payload(self, **overrides):
         payload = {
             "prename": "Invited",
             "lastname": "Waiter",
@@ -298,10 +253,14 @@ class PublicInvitedRegistrationApiTestCase(TestCase):
             "birth_date": "2010-05-05",
             "emergency_contacts": CONTACTS,
         }
+        payload.update(overrides)
+        return payload
+
+    def test_submit_registers_into_group(self):
         r = json_post(
             self.client,
             "{}/invited-registration/{}".format(BASE, self.invitation.key),
-            payload,
+            self._payload(),
         )
         self.assertEqual(r.status_code, 200, r.content)
         member = Member.all_objects.get(prename="Invited", lastname="Waiter")
@@ -315,45 +274,16 @@ class PublicInvitedRegistrationApiTestCase(TestCase):
         r = json_post(
             self.client,
             "{}/invited-registration/{}".format(BASE, self.invitation.key),
-            {
-                "prename": "Invited",
-                "lastname": "Waiter",
-                "gender": DIVERSE,
-                "email": settings.TEST_MAIL,
-                "alternative_email": settings.TEST_MAIL,
-                "street": "Mainstreet 1",
-                "plz": "71634",
-                "town": "Ludwigsburg",
-                "birth_date": "2010-05-05",
-                "emergency_contacts": CONTACTS,
-            },
+            self._payload(alternative_email=settings.TEST_MAIL),
         )
         self.assertEqual(r.status_code, 200, r.content)
         member = Member.all_objects.get(prename="Invited", lastname="Waiter")
         self.assertEqual(member.alternative_email, settings.TEST_MAIL)
 
-    def test_submit_with_an_unknown_key(self):
-        # A complete payload on purpose: the schema is validated before the
-        # handler runs, so an incomplete one would 422 and never reach the key.
-        r = json_post(
-            self.client,
-            "{}/invited-registration/nope".format(BASE),
-            {
-                "prename": "Invited",
-                "lastname": "Waiter",
-                "gender": DIVERSE,
-                "email": settings.TEST_MAIL,
-                "street": "Mainstreet 1",
-                "plz": "71634",
-                "town": "Ludwigsburg",
-                "birth_date": "2010-05-05",
-                "emergency_contacts": CONTACTS,
-            },
-        )
-        self.assertEqual(r.status_code, 404)
-
 
 class PublicUploadRegistrationFormApiTestCase(TestCase):
+    URL = BASE + "/upload-registration-form/uploadkey123"
+
     @classmethod
     def setUpTestData(cls):
         cls.member = Member.all_objects.create(
@@ -366,7 +296,7 @@ class PublicUploadRegistrationFormApiTestCase(TestCase):
         )
 
     def test_verify_valid_key(self):
-        r = self.client.get("{}/upload-registration-form/{}".format(BASE, "uploadkey123"))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["name"], "Upload")
         self.assertFalse(r.json()["has_registration_form"])
@@ -379,76 +309,45 @@ class PublicUploadRegistrationFormApiTestCase(TestCase):
         self.assertEqual(r.status_code, 200, body(r))
         self.assertEqual(r["Content-Type"], "application/pdf")
 
-    def test_download_the_form_with_an_unknown_key(self):
-        r = self.client.get("{}/registration-form/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
-
-    def test_verify_invalid_key(self):
-        r = self.client.get("{}/upload-registration-form/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
-
     def test_submit_valid_file(self):
-        upload = pdf_upload("form.pdf")
-        r = self.client.post(
-            "{}/upload-registration-form/{}".format(BASE, "uploadkey123"),
-            {"registration_form": upload},
-        )
+        r = self.client.post(self.URL, {"registration_form": pdf_upload("form.pdf")})
         self.assertEqual(r.status_code, 200, r.content)
         self.member.refresh_from_db()
         self.assertTrue(self.member.registration_form)
         # validate_registration_form clears the upload key.
         self.assertEqual(self.member.upload_registration_form_key, "")
 
-    def test_submit_oversized_file(self):
+    def test_submit_rejected_uploads(self):
         oversized = SimpleUploadedFile(
             "anmeldung.pdf", PDF_BYTES + b"x" * (5 * 1024 * 1024), content_type="application/pdf"
         )
-        r = self.client.post(
-            "{}/upload-registration-form/{}".format(BASE, "uploadkey123"),
-            data={"registration_form": oversized},
-        )
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertIn("MiB", str(r.json()["detail"]))
-        self.member.refresh_from_db()
-        self.assertFalse(self.member.registration_form)
-
-    def test_submit_invalid_filetype(self):
-        upload = SimpleUploadedFile("evil.exe", b"MZ", content_type="application/octet-stream")
-        r = self.client.post(
-            "{}/upload-registration-form/{}".format(BASE, "uploadkey123"),
-            {"registration_form": upload},
-        )
-        self.assertEqual(r.status_code, 422)
-
-    def test_submit_a_page_posing_as_a_pdf(self):
-        # Anyone holding the link can upload here; staff open the result.
-        upload = html_upload("form.html", "application/pdf")
-        r = self.client.post(
-            "{}/upload-registration-form/{}".format(BASE, "uploadkey123"),
-            {"registration_form": upload},
-        )
-        self.assertEqual(r.status_code, 422, r.content)
-        self.member.refresh_from_db()
-        self.assertFalse(self.member.registration_form)
+        # Anyone holding the link can upload here; staff open the result, so a
+        # wrong filetype or a page posing as a pdf must not be stored either.
+        cases = [
+            ("oversized", oversized, "MiB"),
+            (
+                "wrong filetype",
+                SimpleUploadedFile("evil.exe", b"MZ", "application/octet-stream"),
+                None,
+            ),
+            ("html posing as pdf", html_upload("form.html", "application/pdf"), None),
+        ]
+        for name, upload, detail in cases:
+            with isolated_subtest(self, case=name):
+                r = self.client.post(self.URL, {"registration_form": upload})
+                self.assertEqual(r.status_code, 422, r.content)
+                if detail:
+                    self.assertIn(detail, str(r.json()["detail"]))
+                self.member.refresh_from_db()
+                self.assertFalse(self.member.registration_form)
 
     def test_submitted_file_is_stored_under_a_random_name_of_its_type(self):
-        r = self.client.post(
-            "{}/upload-registration-form/{}".format(BASE, "uploadkey123"),
-            {"registration_form": pdf_upload("x.html", "text/html")},
-        )
+        r = self.client.post(self.URL, {"registration_form": pdf_upload("x.html", "text/html")})
         self.assertEqual(r.status_code, 200, r.content)
         self.member.refresh_from_db()
         self.assertRegex(
             self.member.registration_form.name, r"^registration_forms/[0-9a-f]{32}\.pdf$"
         )
-
-    def test_submit_invalid_key(self):
-        upload = pdf_upload("form.pdf")
-        r = self.client.post(
-            "{}/upload-registration-form/nope".format(BASE),
-            {"registration_form": upload},
-        )
-        self.assertEqual(r.status_code, 404)
 
 
 class PublicWaitingListApiTestCase(TestCase):
@@ -472,6 +371,8 @@ class PublicWaitingListApiTestCase(TestCase):
 
 
 class PublicConfirmWaitingApiTestCase(TestCase):
+    URL = BASE + "/confirm-waiting/waitkey123"
+
     @classmethod
     def setUpTestData(cls):
         cls.waiter = MemberWaitingList.objects.create(
@@ -485,15 +386,11 @@ class PublicConfirmWaitingApiTestCase(TestCase):
         )
 
     def test_confirm_success(self):
-        r = self.client.post("{}/confirm-waiting/{}".format(BASE, "waitkey123"))
+        r = self.client.post(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertFalse(r.json()["already_confirmed"])
         self.waiter.refresh_from_db()
         self.assertEqual(self.waiter.sent_reminders, 0)
-
-    def test_confirm_invalid_key(self):
-        r = self.client.post("{}/confirm-waiting/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
 
     def test_confirm_an_already_confirmed_waiter(self):
         # Both the applicant and a parent may click the same link; the second
@@ -503,18 +400,19 @@ class PublicConfirmWaitingApiTestCase(TestCase):
         self.waiter.sent_reminders = 0
         self.waiter.wait_confirmation_key_expire = timezone.now() - datetime.timedelta(days=1)
         self.waiter.save()
-        r = self.client.post("{}/confirm-waiting/{}".format(BASE, "waitkey123"))
+        r = self.client.post(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(r.json()["already_confirmed"])
 
     def test_confirm_an_expired_link(self):
         self.waiter.wait_confirmation_key_expire = timezone.now() - datetime.timedelta(days=1)
         self.waiter.save()
-        r = self.client.post("{}/confirm-waiting/{}".format(BASE, "waitkey123"))
-        self.assertEqual(r.status_code, 422, r.content)
+        self.assertEqual(self.client.post(self.URL).status_code, 422)
 
 
 class PublicLeaveWaitinglistApiTestCase(TestCase):
+    URL = BASE + "/leave-waitinglist/leavekey123"
+
     @classmethod
     def setUpTestData(cls):
         cls.waiter = MemberWaitingList.objects.create(
@@ -526,25 +424,18 @@ class PublicLeaveWaitinglistApiTestCase(TestCase):
         )
 
     def test_verify_valid_key(self):
-        r = self.client.get("{}/leave-waitinglist/{}".format(BASE, "leavekey123"))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["name"], self.waiter.name)
 
-    def test_verify_invalid_key(self):
-        r = self.client.get("{}/leave-waitinglist/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
-
     def test_submit_removes_waiter(self):
-        r = self.client.post("{}/leave-waitinglist/{}".format(BASE, "leavekey123"))
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(self.client.post(self.URL).status_code, 200)
         self.assertFalse(MemberWaitingList.objects.filter(pk=self.waiter.pk).exists())
-
-    def test_submit_invalid_key(self):
-        r = self.client.post("{}/leave-waitinglist/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
 
 
 class PublicRejectInvitationApiTestCase(TestCase):
+    URL = BASE + "/reject-invitation/rejkey123"
+
     @classmethod
     def setUpTestData(cls):
         cls.group = Group.objects.create(name="Alpenfuechse", year_from=2010, year_to=2015)
@@ -556,69 +447,44 @@ class PublicRejectInvitationApiTestCase(TestCase):
         )
 
     def test_verify_valid_key(self):
-        r = self.client.get("{}/reject-invitation/{}".format(BASE, "rejkey123"))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["groupname"], "Alpenfuechse")
-
-    def test_verify_invalid_key(self):
-        r = self.client.get("{}/reject-invitation/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
 
     def test_verify_rejected_is_invalid(self):
         self.invitation.rejected = True
         self.invitation.save()
-        r = self.client.get("{}/reject-invitation/{}".format(BASE, "rejkey123"))
-        self.assertEqual(r.status_code, 422)
+        self.assertEqual(self.client.get(self.URL).status_code, 422)
 
     def test_a_confirmed_invitation_can_still_be_rejected(self):
         self.invitation.confirm()
         InvitationToGroup.objects.filter(pk=self.invitation.pk).update(
             date=timezone.now().date() - datetime.timedelta(days=60)
         )
-        r = self.client.get("{}/reject-invitation/{}".format(BASE, "rejkey123"))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(r.json()["confirmed"])
-        r = json_post(
-            self.client,
-            "{}/reject-invitation/{}".format(BASE, "rejkey123"),
-            {"action": "reject"},
-        )
+        r = json_post(self.client, self.URL, {"action": "reject"})
         self.assertEqual(r.status_code, 200, r.content)
         self.invitation.refresh_from_db()
         self.assertEqual(self.invitation.status_code(), InvitationToGroup.REJECTED)
         self.assertIsNone(self.invitation.confirmed_at)
 
     def test_submit_reject(self):
-        r = json_post(
-            self.client,
-            "{}/reject-invitation/{}".format(BASE, "rejkey123"),
-            {"action": "reject"},
-        )
+        r = json_post(self.client, self.URL, {"action": "reject"})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertFalse(r.json()["left_waitinglist"])
         self.invitation.refresh_from_db()
         self.assertTrue(self.invitation.rejected)
 
     def test_submit_leave_waitinglist(self):
-        r = json_post(
-            self.client,
-            "{}/reject-invitation/{}".format(BASE, "rejkey123"),
-            {"action": "leave"},
-        )
+        r = json_post(self.client, self.URL, {"action": "leave"})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(r.json()["left_waitinglist"])
         self.assertFalse(MemberWaitingList.objects.filter(pk=self.waiter.pk).exists())
 
-    def test_submit_invalid_key(self):
-        r = json_post(self.client, "{}/reject-invitation/nope".format(BASE), {"action": "reject"})
-        self.assertEqual(r.status_code, 404)
-
     def test_submit_unknown_action(self):
-        r = json_post(
-            self.client,
-            "{}/reject-invitation/{}".format(BASE, "rejkey123"),
-            {"action": "vielleicht"},
-        )
+        r = json_post(self.client, self.URL, {"action": "vielleicht"})
         self.assertEqual(r.status_code, 422, r.content)
         self.invitation.refresh_from_db()
         self.assertFalse(self.invitation.rejected)
@@ -626,6 +492,8 @@ class PublicRejectInvitationApiTestCase(TestCase):
 
 
 class PublicConfirmInvitationApiTestCase(TestCase):
+    URL = BASE + "/confirm-invitation/confkey123"
+
     @classmethod
     def setUpTestData(cls):
         cls.group = Group.objects.create(name="Alpenfuechse", year_from=2010, year_to=2015)
@@ -637,43 +505,38 @@ class PublicConfirmInvitationApiTestCase(TestCase):
         )
 
     def test_verify_valid_key(self):
-        r = self.client.get("{}/confirm-invitation/{}".format(BASE, "confkey123"))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["groupname"], "Alpenfuechse")
 
-    def test_verify_invalid_key(self):
-        r = self.client.get("{}/confirm-invitation/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
-
-    def test_verify_a_rejected_invitation_is_no_longer_valid(self):
+    def _reject(self):
         self.invitation.rejected = True
         self.invitation.save()
-        r = self.client.get("{}/confirm-invitation/{}".format(BASE, "confkey123"))
-        self.assertEqual(r.status_code, 422, r.content)
 
-    def test_verify_an_expired_invitation_is_no_longer_valid(self):
+    def _expire(self):
         self.invitation.date = timezone.now().date() - datetime.timedelta(days=31)
         self.invitation.save()
-        r = self.client.get("{}/confirm-invitation/{}".format(BASE, "confkey123"))
-        self.assertEqual(r.status_code, 422, r.content)
+
+    def test_verify_is_no_longer_valid(self):
+        for name, setup in [("rejected", self._reject), ("expired", self._expire)]:
+            with isolated_subtest(self, case=name):
+                self.invitation.refresh_from_db()
+                setup()
+                self.assertEqual(self.client.get(self.URL).status_code, 422)
 
     def test_verify_reports_a_confirmed_invitation(self):
-        self.assertFalse(
-            self.client.get("{}/confirm-invitation/{}".format(BASE, "confkey123")).json()[
-                "confirmed"
-            ]
-        )
+        self.assertFalse(self.client.get(self.URL).json()["confirmed"])
         self.invitation.confirm()
         # Confirmed invitations do not expire, so the link keeps working.
         InvitationToGroup.objects.filter(pk=self.invitation.pk).update(
             date=timezone.now().date() - datetime.timedelta(days=60)
         )
-        r = self.client.get("{}/confirm-invitation/{}".format(BASE, "confkey123"))
+        r = self.client.get(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(r.json()["confirmed"])
 
     def test_submit_confirms(self):
-        r = self.client.post("{}/confirm-invitation/{}".format(BASE, "confkey123"))
+        r = self.client.post(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json(), {"groupname": "Alpenfuechse", "already_confirmed": False})
         self.invitation.refresh_from_db()
@@ -683,31 +546,24 @@ class PublicConfirmInvitationApiTestCase(TestCase):
         self.assertEqual(len(mail.outbox), 1)
 
     def test_submit_twice_sends_the_mails_once(self):
-        self.client.post("{}/confirm-invitation/{}".format(BASE, "confkey123"))
+        self.client.post(self.URL)
         sent = len(mail.outbox)
-        r = self.client.post("{}/confirm-invitation/{}".format(BASE, "confkey123"))
+        r = self.client.post(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertTrue(r.json()["already_confirmed"])
         self.assertEqual(len(mail.outbox), sent)
 
-    def test_submit_a_rejected_invitation_is_refused(self):
-        self.invitation.rejected = True
-        self.invitation.save()
-        r = self.client.post("{}/confirm-invitation/{}".format(BASE, "confkey123"))
-        self.assertEqual(r.status_code, 422, r.content)
-        self.invitation.refresh_from_db()
-        self.assertTrue(self.invitation.rejected)
-        self.assertIsNone(self.invitation.confirmed_at)
-        self.assertEqual(mail.outbox, [])
-
-    def test_submit_an_expired_invitation_is_refused(self):
-        self.invitation.date = timezone.now().date() - datetime.timedelta(days=31)
-        self.invitation.save()
-        r = self.client.post("{}/confirm-invitation/{}".format(BASE, "confkey123"))
-        self.assertEqual(r.status_code, 422, r.content)
-        self.invitation.refresh_from_db()
-        self.assertIsNone(self.invitation.confirmed_at)
-        self.assertEqual(mail.outbox, [])
+    def test_submit_is_refused(self):
+        for name, setup in [("rejected", self._reject), ("expired", self._expire)]:
+            with isolated_subtest(self, case=name):
+                self.invitation.refresh_from_db()
+                setup()
+                self.assertEqual(self.client.post(self.URL).status_code, 422)
+                self.invitation.refresh_from_db()
+                if name == "rejected":
+                    self.assertTrue(self.invitation.rejected)
+                self.assertIsNone(self.invitation.confirmed_at)
+                self.assertEqual(mail.outbox, [])
 
     def test_submit_rejected_meanwhile_is_refused(self):
         def reject_first(invitation):
@@ -716,15 +572,13 @@ class PublicConfirmInvitationApiTestCase(TestCase):
             return False
 
         with mock.patch.object(InvitationToGroup, "confirm", reject_first):
-            r = self.client.post("{}/confirm-invitation/{}".format(BASE, "confkey123"))
+            r = self.client.post(self.URL)
         self.assertEqual(r.status_code, 422, r.content)
-
-    def test_submit_invalid_key(self):
-        r = self.client.post("{}/confirm-invitation/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
 
 
 class PublicConfirmMailApiTestCase(TestCase):
+    URL = BASE + "/confirm-mail/mailkey123"
+
     @classmethod
     def setUpTestData(cls):
         cls.member = Member.all_objects.create(
@@ -738,15 +592,11 @@ class PublicConfirmMailApiTestCase(TestCase):
         )
 
     def test_confirm_success(self):
-        r = self.client.post("{}/confirm-mail/{}".format(BASE, "mailkey123"))
+        r = self.client.post(self.URL)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["email"], settings.TEST_MAIL)
         self.member.refresh_from_db()
         self.assertTrue(self.member.confirmed_mail)
-
-    def test_confirm_invalid_key(self):
-        r = self.client.post("{}/confirm-mail/nope".format(BASE))
-        self.assertEqual(r.status_code, 404)
 
 
 class PublicEnumsApiTestCase(TestCase):
@@ -785,3 +635,62 @@ class PublicEnumsApiTestCase(TestCase):
         self.assertEqual(
             self.client.get(self.ENUMS).json()["gender"], authenticated.json()["gender"]
         )
+
+
+class PublicUnknownKeyApiTestCase(TestCase):
+    """An unrecognized key answers 404 on every key-based route in this module.
+
+    Two of the POST payloads are deliberately complete: the schema is
+    validated before the handler runs, so an incomplete one would 422 and
+    never reach the key check this test is about.
+    """
+
+    ECHO_PAYLOAD = {
+        "password": "x",
+        "prename": "Echo",
+        "lastname": "Test",
+        "gender": DIVERSE,
+        "emergency_contacts": CONTACTS,
+    }
+    INVITED_PAYLOAD = {
+        "prename": "Invited",
+        "lastname": "Waiter",
+        "gender": DIVERSE,
+        "email": settings.TEST_MAIL,
+        "street": "Mainstreet 1",
+        "plz": "71634",
+        "town": "Ludwigsburg",
+        "birth_date": "2010-05-05",
+        "emergency_contacts": CONTACTS,
+    }
+
+    def test_unknown_keys_are_not_found(self):
+        cases = [
+            ("get", "echo/nope", None),
+            ("json", "echo/nope", self.ECHO_PAYLOAD),
+            ("get", "invited-registration/nope", None),
+            ("json", "invited-registration/nope", self.INVITED_PAYLOAD),
+            ("get", "upload-registration-form/nope", None),
+            ("multipart", "upload-registration-form/nope", {"registration_form": pdf_upload()}),
+            ("get", "registration-form/nope", None),
+            ("post", "confirm-waiting/nope", None),
+            ("get", "leave-waitinglist/nope", None),
+            ("post", "leave-waitinglist/nope", None),
+            ("get", "reject-invitation/nope", None),
+            ("json", "reject-invitation/nope", {"action": "reject"}),
+            ("get", "confirm-invitation/nope", None),
+            ("post", "confirm-invitation/nope", None),
+            ("post", "confirm-mail/nope", None),
+        ]
+        for kind, path, payload in cases:
+            with self.subTest(path=path):
+                url = "{}/{}".format(BASE, path)
+                if kind == "get":
+                    r = self.client.get(url)
+                elif kind == "json":
+                    r = json_post(self.client, url, payload)
+                elif kind == "multipart":
+                    r = self.client.post(url, payload)
+                else:
+                    r = self.client.post(url)
+                self.assertEqual(r.status_code, 404, r.content)
