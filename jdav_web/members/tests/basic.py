@@ -2508,55 +2508,39 @@ class MemberWaitingListAdminTestCase(AdminTestCase):
         w = queryset[0]
         self.assertEqual(self.admin.age(w), w.age())
 
-    def test_ask_for_wait_confirmation(self):
+    def test_bulk_actions(self):
+        """Simple bulk actions on the whole waiting list: each just has to succeed."""
         c = self._login("superuser")
         url = reverse("admin:members_memberwaitinglist_changelist")
-        qs = MemberWaitingList.objects.all()
-        response = c.post(
-            url,
-            data={"action": "ask_for_wait_confirmation", "_selected_action": [q.pk for q in qs]},
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
+        selected = [q.pk for q in MemberWaitingList.objects.all()]
+        actions = [
+            "ask_for_wait_confirmation",
+            "request_mail_confirmation",
+            "request_required_mail_confirmation",
+        ]
+        for action in actions:
+            with self.subTest(action):
+                response = c.post(
+                    url, data={"action": action, "_selected_action": selected}, follow=True
+                )
+                self.assertEqual(response.status_code, HTTPStatus.OK)
 
-    def test_request_mail_confirmation(self):
-        c = self._login("superuser")
-        url = reverse("admin:members_memberwaitinglist_changelist")
-        qs = MemberWaitingList.objects.all()
-
-        response = c.post(
-            url,
-            data={"action": "request_mail_confirmation", "_selected_action": [q.pk for q in qs]},
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-        response = c.post(
-            url,
-            data={
-                "action": "request_required_mail_confirmation",
-                "_selected_action": [q.pk for q in qs],
-            },
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-
-    def test_response_change_invite(self):
-        request = self.factory.post("/", {"_invite": True})
-        request.user = User.objects.get(username="superuser")
-        with mock.patch("members.admin.super") as mock_super:
-            mock_super.return_value.response_change.return_value = HttpResponse()
-            response = self.admin.response_change(request, self.waiter)
-        self.assertIsInstance(response, HttpResponseRedirect)
-
-    def test_response_change_no_invite(self):
-        request = self.factory.post("/", {})
-        request.user = User.objects.get(username="superuser")
-        expected_response = HttpResponse()
-        with mock.patch("members.admin.super") as mock_super:
-            mock_super.return_value.response_change.return_value = expected_response
-            response = self.admin.response_change(request, self.waiter)
-        self.assertEqual(response, expected_response)
+    def test_response_change(self):
+        # with "_invite" in the POST, response_change builds its own redirect instead
+        # of super()'s response; without it, super()'s response passes through unchanged.
+        rows = [({"_invite": True}, True), ({}, False)]
+        for data, redirects_to_invite in rows:
+            with self.subTest(data=data):
+                request = self.factory.post("/", data)
+                request.user = User.objects.get(username="superuser")
+                expected_response = HttpResponse()
+                with mock.patch("members.admin.super") as mock_super:
+                    mock_super.return_value.response_change.return_value = expected_response
+                    response = self.admin.response_change(request, self.waiter)
+                if redirects_to_invite:
+                    self.assertIsInstance(response, HttpResponseRedirect)
+                else:
+                    self.assertEqual(response, expected_response)
 
 
 class MemberUnconfirmedAdminTestCase(AdminTestCase):
@@ -2624,18 +2608,26 @@ class MemberUnconfirmedAdminTestCase(AdminTestCase):
     def test_demote_to_waiter_action(self):
         c = self._login("superuser")
         url = reverse("admin:members_memberunconfirmedproxy_changelist")
-        qs = MemberUnconfirmedProxy.objects.all()
-        response = c.post(
-            url,
-            data={"action": "demote_to_waiter_action", "_selected_action": [qs[0].pk]},
-            follow=True,
-        )
+        target = MemberUnconfirmedProxy.objects.all()[0]
+        action_data = {"action": "demote_to_waiter_action", "_selected_action": [target.pk]}
+
+        # without "apply", the action only shows the confirmation page
+        response = c.post(url, data=action_data, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
-        response = c.post(
-            url,
-            data={"action": "demote_to_waiter_action", "_selected_action": [qs[0].pk]},
-            follow=True,
+        self.assertTrue(Member.all_objects.filter(pk=target.pk).exists())
+
+        # with "apply", the registration is gone and reborn as a waiter
+        response = c.post(url, data={**action_data, "apply": ""}, follow=True)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertFalse(Member.all_objects.filter(pk=target.pk).exists())
+        self.assertTrue(
+            MemberWaitingList.objects.filter(
+                prename=target.prename, lastname=target.lastname
+            ).exists()
         )
+
+        # repeating on an id no longer in the unconfirmed list does not crash
+        response = c.post(url, data={**action_data, "apply": ""}, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
     def test_confirm(self):
@@ -2677,31 +2669,27 @@ class MemberUnconfirmedAdminTestCase(AdminTestCase):
     def test_request_mail_confirmation(self):
         c = self._login("superuser")
         url = reverse("admin:members_memberunconfirmedproxy_changelist")
-        qs = MemberUnconfirmedProxy.objects.all()
-        response = c.post(
-            url,
-            data={"action": "request_mail_confirmation", "_selected_action": [qs[0].pk]},
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertContains(
-            response, _("Successfully requested mail confirmation from selected registrations.")
-        )
-
-    def test_request_required_mail_confirmation(self):
-        c = self._login("superuser")
-        url = reverse("admin:members_memberunconfirmedproxy_changelist")
-        qs = MemberUnconfirmedProxy.objects.all()
-        response = c.post(
-            url,
-            data={"action": "request_required_mail_confirmation", "_selected_action": [qs[0].pk]},
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertContains(
-            response,
-            _("Successfully re-requested missing mail confirmations from selected registrations."),
-        )
+        pk = MemberUnconfirmedProxy.objects.all()[0].pk
+        rows = [
+            (
+                "request_mail_confirmation",
+                _("Successfully requested mail confirmation from selected registrations."),
+            ),
+            (
+                "request_required_mail_confirmation",
+                _(
+                    "Successfully re-requested missing mail confirmations from selected"
+                    " registrations."
+                ),
+            ),
+        ]
+        for action, message in rows:
+            with self.subTest(action):
+                response = c.post(
+                    url, data={"action": action, "_selected_action": [pk]}, follow=True
+                )
+                self.assertEqual(response.status_code, HTTPStatus.OK)
+                self.assertContains(response, message)
 
     def test_changelist(self):
         c = self._login("standard")
@@ -3730,22 +3718,23 @@ class GroupAdminTestCase(AdminTestCase):
         response = c.get(url)
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
-    def test_group_overview(self):
+    def test_group_action_requires_permission(self):
+        """Both `group_overview` and `group_checklist` require the same permission."""
         url = reverse("admin:members_group_action")
         c = self._login("standard")
-        response = c.post(url, data={"group_overview": ""}, follow=True)
-        self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
+        for param in ("group_overview", "group_checklist"):
+            with self.subTest(param):
+                response = c.post(url, data={param: ""}, follow=True)
+                self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
 
+    def test_group_overview(self):
+        url = reverse("admin:members_group_action")
         c = self._login("superuser")
         response = c.post(url, data={"group_overview": ""}, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
     def test_group_checklist(self):
         url = reverse("admin:members_group_action")
-        c = self._login("standard")
-        response = c.post(url, data={"group_checklist": ""}, follow=True)
-        self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
-
         c = self._login("superuser")
         response = c.post(url, data={"group_checklist": ""}, follow=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
@@ -3794,29 +3783,25 @@ class GroupAdminTestCase(AdminTestCase):
         self.assertTrue(Group.objects.filter(pk=youth_leader_group.pk).exists())
         self.assertTrue(Group.objects.filter(pk=other_group.pk).exists())
 
-    def test_delete_queryset_excludes_youth_leader_group(self):
-        request = self._add_session_to_request(self.factory.delete("/"))
-        request.user = User.objects.get(username="superuser")
+    def test_delete_queryset(self):
         other_group = Group.objects.get(name="cool kids")
-        all_groups = Group.objects.all()
-        self.admin.delete_queryset(request, all_groups)
-        self.assertTrue(Group.objects.filter(name=settings.YOUTH_LEADER_GROUP).exists())
-        self.assertFalse(Group.objects.filter(pk=other_group.pk).exists())
-        self.assertEqual(
-            [str(m) for m in get_messages(request)],
-            [
-                "Die Jugendleitergruppe {} kann nicht gelöscht werden und wurde behalten.".format(
-                    settings.YOUTH_LEADER_GROUP
-                )
-            ],
+        kept_message = (
+            "Die Jugendleitergruppe {} kann nicht gelöscht werden und wurde behalten.".format(
+                settings.YOUTH_LEADER_GROUP
+            )
         )
-
-    def test_delete_queryset_without_youth_leader_group(self):
-        request = self._add_session_to_request(self.factory.delete("/"))
-        request.user = User.objects.get(username="superuser")
-        self.admin.delete_queryset(request, Group.objects.filter(name="cool kids"))
-        self.assertFalse(Group.objects.filter(name="cool kids").exists())
-        self.assertEqual(list(get_messages(request)), [])
+        rows = [
+            ("including the youth leader group", Group.objects.all(), [kept_message]),
+            ("without it", Group.objects.filter(pk=other_group.pk), []),
+        ]
+        for name, queryset, expected_messages in rows:
+            with isolated_subtest(self, name=name):
+                request = self._add_session_to_request(self.factory.delete("/"))
+                request.user = User.objects.get(username="superuser")
+                self.admin.delete_queryset(request, queryset)
+                self.assertTrue(Group.objects.filter(name=settings.YOUTH_LEADER_GROUP).exists())
+                self.assertFalse(Group.objects.filter(pk=other_group.pk).exists())
+                self.assertEqual([str(m) for m in get_messages(request)], expected_messages)
 
     def test_youth_leader_group_name_is_readonly(self):
         request = self.factory.get("/")
