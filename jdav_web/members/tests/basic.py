@@ -11,6 +11,7 @@ from unittest import mock
 from contrib.media import serve_media
 from contrib.testing import fake_renderer
 from contrib.testing import image_bytes
+from contrib.testing import isolated_subtest
 from contrib.testing import jpeg_upload
 from contrib.testing import mpo_bytes
 from contrib.testing import pdf_upload
@@ -1040,27 +1041,15 @@ class MemberAdminTestCase(AdminTestCase):
         response = c.get(url)
         self.assertEqual(response.status_code, 200, "Response code is not 200.")
 
-        # if member does not exist, expect redirect
+        # if member does not exist, the admin's except Member.DoesNotExist falls
+        # through to the plain change_view, which redirects instead of crashing.
         url = reverse("admin:members_member_change", args=(71233,))
         response = c.get(url)
         self.assertEqual(response.status_code, 302, "Response code is not 302.")
 
-    def test_changelist_standard(self):
-        c = self._login("standard")
-
-        url = reverse("admin:members_member_changelist")
-        response = c.get(url)
-        self.assertEqual(response.status_code, 200, "Response code is not 200.")
-
-        results = response.context["results"]
-        for result in results:
-            name_or_link_field = result[1]
-            group_field = result[4]
-            self.assertFalse("mega kids" in group_field, "Standard can list a mega kid.")
-            if "cool kids" in group_field:
-                self.assertTrue("href" in name_or_link_field)
-            elif "super kids" in group_field:
-                self.assertFalse("href" in name_or_link_field)
+    # test_changelist_standard, test_change_standard: covered through the API by
+    # api_admin_parity.MemberViewScopeTestCase.test_a_listed_member_is_only_shown_where_viewable
+    # and ...test_a_viewable_member_is_not_changed_or_deleted.
 
     def test_changelist_trainer(self):
         c = self._login("trainer")
@@ -1076,61 +1065,9 @@ class MemberAdminTestCase(AdminTestCase):
             name_or_link_field = result[1]
             self.assertTrue("href" in name_or_link_field)
 
-    def test_changelist_materialwarden(self):
-        u = User.objects.get(username="materialwarden")
-        c = self._login("materialwarden")
-
-        url = reverse("admin:members_member_changelist")
-        response = c.get(url)
-        # should not redirect
-        self.assertEqual(response.status_code, 200, "Response code is not 200.")
-
-        # materialwarden people can list everyone, but only view themselves by default
-        results = response.context["results"]
-        for result in results:
-            name_or_link_field = result[1]
-            self.assertFalse(
-                "href" in name_or_link_field and str(u.member.pk) not in name_or_link_field
-            )
-
-        # now set member to None
-        m = u.member
-        m.user = None
-        m.save()
-
-        response = c.get(url)
-        # should not redirect
-        self.assertEqual(response.status_code, 200, "Response code is not 200.")
-
-        # since materialwarden has no member associated, no one should be viewable
-        results = response.context["results"]
-        for result in results:
-            name_or_link_field = result[1]
-            self.assertFalse("href" in name_or_link_field)
-
-    def test_change_standard(self):
-        u = User.objects.get(username="standard")
-        self.assertTrue(hasattr(u, "member"))
-        c = self._login("standard")
-
-        cool_kids = Group.objects.get(name="cool kids")
-        cool_kid = cool_kids.member_set.first()
-
-        self.assertTrue(u.has_perm("members.view_obj_member", cool_kid))
-        self.assertFalse(u.has_perm("members.change_obj_member", cool_kid))
-        self.assertFalse(u.has_perm("members.delete_obj_member", cool_kid))
-        self.assertTrue(hasattr(u, "member"))
-        url = reverse("admin:members_member_change", args=(cool_kid.pk,))
-        response = c.get(url, follow=True)
-
-        super_kids = Group.objects.get(name="super kids")
-        super_kid = super_kids.member_set.first()
-        url = reverse("admin:members_member_change", args=(super_kid.pk,))
-        response = c.get(url, follow=True)
-        final = response.redirect_chain[-1][0]
-        final_target = reverse("admin:members_member_changelist")
-        self.assertEqual(response.status_code, 200, "Response code is not 200.")
-        self.assertEqual(final, final_target, "Did redirect to wrong url.")
+    # test_changelist_materialwarden: covered through the API by
+    # api_admin_parity.MemberViewScopeTestCase.test_the_material_warden_lists_everyone_and_views_only_themself
+    # and ...test_without_a_member_record_nobody_is_viewable.
 
     @override_settings(ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER=["test-organization.org"])
     def test_invite_as_user_view(self):
@@ -1372,107 +1309,10 @@ class MemberAdminTestCase(AdminTestCase):
         self.fritz.refresh_from_db()
         self.assertFalse(self.fritz.confirmed)
 
-    def test_create_object_from_initial_view(self):
-        """Test the initial view of create_object_from action."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action to get to the create_object_from view
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-            },
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertContains(response, self.fritz.name)
-        self.assertContains(response, self.peter.name)
-
-    def test_create_object_from_create_message(self):
-        """Test creating a new Message from selected members."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'create' and choice='Message'
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "create": "create",
-                "choice": "Message",
-            },
-        )
-        # Should redirect to Message add view with members parameter
-        self.assertEqual(response.status_code, HTTPStatus.FOUND)
-        self.assertIn(reverse("admin:mailer_message_add"), response.url)
-        self.assertIn("members=", response.url)
-
-    def test_create_object_from_create_excursion(self):
-        """Test creating a new Excursion from selected members."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'create' and choice='Excursion'
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "create": "create",
-                "choice": "Excursion",
-            },
-        )
-        # Should redirect to Freizeit add view with members parameter
-        self.assertEqual(response.status_code, HTTPStatus.FOUND)
-        self.assertIn("members/freizeit/add/", response.url)
-        self.assertIn("members=", response.url)
-
-    def test_create_object_from_create_membernotelist(self):
-        """Test creating a new MemberNoteList from selected members."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'create' and choice='MemberNoteList'
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "create": "create",
-                "choice": "MemberNoteList",
-            },
-        )
-        # Should redirect to MemberNoteList add view with members parameter
-        self.assertEqual(response.status_code, HTTPStatus.FOUND)
-        self.assertIn("members/membernotelist/add/", response.url)
-        self.assertIn("members=", response.url)
-
-    def test_create_object_from_add_to_existing_message(self):
-        """Test adding members to an existing Message."""
-        # Create a test message
+    def test_create_object_from(self):
+        """The changelist action that builds a Message/Excursion/MemberNoteList/crisis
+        intervention list from the selected members, or adds them to one that exists."""
         message = Message.objects.create(subject="Test Message", content="Test content")
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'add_to_selected' and existing message
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "Message",
-                "existing_entry": message.pk,
-            },
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        # Check that members were added to the message
-        message.refresh_from_db()
-        self.assertEqual(message.to_members.count(), 2)
-        self.assertIn(self.fritz, message.to_members.all())
-        self.assertIn(self.peter, message.to_members.all())
-
-    def test_create_object_from_add_to_existing_excursion(self):
-        """Test adding members to an existing Excursion."""
-        # Create a test excursion
         excursion = Freizeit.objects.create(
             name="Test Excursion",
             date=timezone.now(),
@@ -1482,162 +1322,168 @@ class MemberAdminTestCase(AdminTestCase):
             tour_approach=MUSKELKRAFT_ANREISE,
             difficulty=1,
         )
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'add_to_selected' and existing excursion
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "Excursion",
-                "existing_entry": excursion.pk,
-            },
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        # Check that members were added to the excursion
-        self.assertEqual(excursion.membersonlist.count(), 2)
-
-    def test_create_object_from_add_to_existing_membernotelist(self):
-        """Test adding members to an existing MemberNoteList."""
-        # Create a test note list
         note_list = MemberNoteList.objects.create(
             title="Test Note List", date=timezone.now().date()
         )
         url = reverse("admin:members_member_changelist")
         c = self._login("superuser")
-        # Submit the action with 'add_to_selected' and existing note list
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "MemberNoteList",
-                "existing_entry": note_list.pk,
-            },
-            follow=True,
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        # Check that members were added to the note list
-        self.assertEqual(note_list.membersonlist.count(), 2)
+        both = [self.fritz.pk, self.peter.pk]
 
-    def test_create_object_from_add_to_nonexistent_message(self):
-        """Test error handling when adding to non-existent message."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with non-existent message ID
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "Message",
-                "existing_entry": 99999,
-            },
-            follow=True,
-        )
-        # Should redirect back to changelist
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertIn("members/member/", response.request["PATH_INFO"])
+        def redirects_to(*substrings):
+            def check(response):
+                for s in substrings:
+                    self.assertIn(s, response.url)
 
-    def test_create_object_from_add_to_nonexistent_excursion(self):
-        """Test error handling when adding to non-existent excursion."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with non-existent excursion ID
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "Excursion",
-                "existing_entry": 99999,
-            },
-            follow=True,
-        )
-        # Should redirect back to changelist
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertIn("members/member/", response.request["PATH_INFO"])
+            return check
 
-    def test_create_object_from_add_to_nonexistent_membernotelist(self):
-        """Test error handling when adding to non-existent note list."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with non-existent note list ID
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "MemberNoteList",
-                "existing_entry": 99999,
-            },
-            follow=True,
-        )
-        # Should redirect back to changelist
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertIn("members/member/", response.request["PATH_INFO"])
+        def falls_back_to_changelist(response):
+            self.assertIn("members/member/", response.request["PATH_INFO"])
 
-    def test_create_object_from_with_no_choice(self):
-        """Test clicking create button without selecting a choice."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'create' but no choice
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk],
-                "create": "create",
-            },
-        )
-        # Should show the form again (no redirect)
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertIn("allowed_choices", response.context)
+        def added_to(obj, attr, identity=False):
+            def check(response):
+                obj.refresh_from_db()
+                members = getattr(obj, attr)
+                self.assertEqual(members.count(), 2)
+                if identity:
+                    self.assertIn(self.fritz, members.all())
+                    self.assertIn(self.peter, members.all())
 
-    def test_create_object_from_add_without_entry_id(self):
-        """Test clicking add_to_selected button without selecting an existing entry."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'add_to_selected' but no entry_id
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk],
-                "add_to_selected": "add_to_selected",
-                "choice": "Message",
-            },
-            follow=True,
-        )
-        # Should redirect back to changelist
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertIn("members/member/", response.request["PATH_INFO"])
+            return check
 
-    def test_create_object_from_crisis_intervention_list_redirect(self):
-        """Test creating a crisis intervention list redirects to the form view."""
-        url = reverse("admin:members_member_changelist")
-        c = self._login("superuser")
-        # Submit the action with 'create' and choice='CrisisInterventionList'
-        response = c.post(
-            url,
-            data={
-                "action": "create_object_from",
-                "_selected_action": [self.fritz.pk, self.peter.pk],
-                "create": "create",
-                "choice": "CrisisInterventionList",
-            },
-        )
-        # Should redirect to crisis intervention list form view
-        self.assertEqual(response.status_code, HTTPStatus.FOUND)
-        self.assertIn("create_crisis_intervention_list", response.url)
-        self.assertIn("members=", response.url)
+        rows = [
+            dict(
+                name="initial view shows the selection",
+                extra={},
+                selected=both,
+                status=HTTPStatus.OK,
+                check=lambda r: (
+                    self.assertContains(r, self.fritz.name),
+                    self.assertContains(r, self.peter.name),
+                ),
+            ),
+            dict(
+                name="create a Message",
+                extra={"create": "create", "choice": "Message"},
+                selected=both,
+                status=HTTPStatus.FOUND,
+                check=redirects_to(reverse("admin:mailer_message_add"), "members="),
+            ),
+            dict(
+                name="create an Excursion",
+                extra={"create": "create", "choice": "Excursion"},
+                selected=both,
+                status=HTTPStatus.FOUND,
+                check=redirects_to("members/freizeit/add/", "members="),
+            ),
+            dict(
+                name="create a MemberNoteList",
+                extra={"create": "create", "choice": "MemberNoteList"},
+                selected=both,
+                status=HTTPStatus.FOUND,
+                check=redirects_to("members/membernotelist/add/", "members="),
+            ),
+            dict(
+                name="create a crisis intervention list redirects to its own form",
+                extra={"create": "create", "choice": "CrisisInterventionList"},
+                selected=both,
+                status=HTTPStatus.FOUND,
+                check=redirects_to("create_crisis_intervention_list", "members="),
+            ),
+            dict(
+                name="add to an existing Message",
+                extra={
+                    "add_to_selected": "add_to_selected",
+                    "choice": "Message",
+                    "existing_entry": message.pk,
+                },
+                selected=both,
+                follow=True,
+                status=HTTPStatus.OK,
+                check=added_to(message, "to_members", identity=True),
+            ),
+            dict(
+                name="add to an existing Excursion",
+                extra={
+                    "add_to_selected": "add_to_selected",
+                    "choice": "Excursion",
+                    "existing_entry": excursion.pk,
+                },
+                selected=both,
+                follow=True,
+                status=HTTPStatus.OK,
+                check=added_to(excursion, "membersonlist"),
+            ),
+            dict(
+                name="add to an existing MemberNoteList",
+                extra={
+                    "add_to_selected": "add_to_selected",
+                    "choice": "MemberNoteList",
+                    "existing_entry": note_list.pk,
+                },
+                selected=both,
+                follow=True,
+                status=HTTPStatus.OK,
+                check=added_to(note_list, "membersonlist"),
+            ),
+            dict(
+                name="add to a non-existent Message falls back to the changelist",
+                extra={
+                    "add_to_selected": "add_to_selected",
+                    "choice": "Message",
+                    "existing_entry": 99999,
+                },
+                selected=[self.fritz.pk],
+                follow=True,
+                status=HTTPStatus.OK,
+                check=falls_back_to_changelist,
+            ),
+            dict(
+                name="add to a non-existent Excursion falls back to the changelist",
+                extra={
+                    "add_to_selected": "add_to_selected",
+                    "choice": "Excursion",
+                    "existing_entry": 99999,
+                },
+                selected=[self.fritz.pk],
+                follow=True,
+                status=HTTPStatus.OK,
+                check=falls_back_to_changelist,
+            ),
+            dict(
+                name="add to a non-existent MemberNoteList falls back to the changelist",
+                extra={
+                    "add_to_selected": "add_to_selected",
+                    "choice": "MemberNoteList",
+                    "existing_entry": 99999,
+                },
+                selected=[self.fritz.pk],
+                follow=True,
+                status=HTTPStatus.OK,
+                check=falls_back_to_changelist,
+            ),
+            dict(
+                name="create without a choice redisplays the form",
+                extra={"create": "create"},
+                selected=[self.fritz.pk],
+                status=HTTPStatus.OK,
+                check=lambda r: self.assertIn("allowed_choices", r.context),
+            ),
+            dict(
+                name="add without an existing entry falls back to the changelist",
+                extra={"add_to_selected": "add_to_selected", "choice": "Message"},
+                selected=[self.fritz.pk],
+                follow=True,
+                status=HTTPStatus.OK,
+                check=falls_back_to_changelist,
+            ),
+        ]
+        for row in rows:
+            with isolated_subtest(self, name=row["name"]):
+                data = {"action": "create_object_from", "_selected_action": row["selected"]}
+                data.update(row["extra"])
+                response = c.post(url, data=data, follow=row.get("follow", False))
+                self.assertEqual(response.status_code, row["status"])
+                row["check"](response)
 
     def test_crisis_intervention_list_form_get(self):
         """Test GET request to crisis intervention list form shows the form."""
@@ -2232,7 +2078,8 @@ class FreizeitAdminTestCase(AdminTestCase, PDFActionMixin):
         response = c.get(url)
         self.assertEqual(response.status_code, 200, "Response code is not 200.")
 
-        # if excursion does not exist, expect redirect
+        # if excursion does not exist, the admin's except Freizeit.DoesNotExist falls
+        # through to the plain change_view, which redirects instead of crashing.
         url = reverse("admin:members_freizeit_change", args=(71233,))
         response = c.get(url)
         self.assertEqual(response.status_code, 302, "Response code is not 302.")
@@ -2843,6 +2690,10 @@ class MemberUnconfirmedAdminTestCase(AdminTestCase):
 
         response = c.post(url, data={"apply": ""})
         self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        # the registration is gone and reborn as a waiter with the same data
+        self.assertFalse(Member.all_objects.filter(pk=self.reg.pk).exists())
+        waiter = MemberWaitingList.objects.get(prename="Peter", lastname="Wulter")
+        self.assertEqual(waiter.email, settings.TEST_MAIL)
 
     def test_demote_to_waiter_action(self):
         c = self._login("superuser")
@@ -4156,15 +4007,38 @@ class FilteredMemberFieldMixinTestCase(AdminTestCase):
         self.assertQuerySetEqual(field.queryset, Member.objects.none(), ordered=False)
 
 
-class ActivityCategoryTestCase(TestCase):
+class ModelStrTestCase(TestCase):
+    """``__str__`` of small models whose only other behaviour is tested elsewhere."""
+
     @classmethod
     def setUpTestData(cls):
-        cls.cat = ActivityCategory.objects.create(
-            name="crazy climbing", ljp_category="Klettern", description="foobar"
-        )
+        cls.member = Member.objects.create(**REGISTRATION_DATA)
+        cls.document_with_file = MemberDocument.objects.create(member=cls.member)
+        cls.document_with_file.f.name = "member_documents/test_medical_form.pdf"
+        cls.document_without_file = MemberDocument.objects.create(member=cls.member)
 
     def test_str(self):
-        self.assertEqual(str(self.cat), "crazy climbing")
+        rows = [
+            (
+                ActivityCategory.objects.create(
+                    name="crazy climbing", ljp_category="Klettern", description="foobar"
+                ),
+                "crazy climbing",
+            ),
+            (TrainingCategory.objects.create(name="school", permission_needed=True), "school"),
+            (LJPProposal.objects.create(title="Foo"), "Foo"),
+            (EmergencyContact.objects.create(member=self.member), str(self.member)),
+            (
+                PermissionGroup.objects.create(group=Group.objects.create(name="Foxes")),
+                str(_("Group permissions")),
+            ),
+            (PermissionMember.objects.create(member=self.member), str(_("Permissions"))),
+            (self.document_with_file, "test_medical_form.pdf"),
+            (self.document_without_file, str(_("Empty"))),
+        ]
+        for obj, expected in rows:
+            with self.subTest(type(obj).__name__):
+                self.assertEqual(str(obj), expected)
 
 
 class GroupTestCase(BasicMemberTestCase):
@@ -4225,15 +4099,6 @@ class GroupTestCase(BasicMemberTestCase):
         self.assertNotIn("gruppen/", alp_text)
 
 
-class TrainingCategoryTestCase(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.cat = TrainingCategory.objects.create(name="school", permission_needed=True)
-
-    def test_str(self):
-        self.assertEqual(str(self.cat), "school")
-
-
 class MemberTrainingTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -4279,27 +4144,6 @@ class MemberTrainingAdminTestCase(AdminTestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
 
-class PermissionMemberGroupTestCase(BasicMemberTestCase):
-    @classmethod
-    def setUpTestData(cls):
-        super().setUpTestData()
-        cls.gp = PermissionGroup.objects.create(group=cls.alp)
-        cls.gm = PermissionMember.objects.create(member=cls.fritz)
-
-    def test_str(self):
-        self.assertEqual(str(self.gp), _("Group permissions"))
-        self.assertEqual(str(self.gm), _("Permissions"))
-
-
-class LJPProposalTestCase(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.proposal = LJPProposal.objects.create(title="Foo")
-
-    def test_str(self):
-        self.assertEqual(str(self.proposal), "Foo")
-
-
 class KlettertreffTestCase(BasicMemberTestCase):
     @classmethod
     def setUpTestData(cls):
@@ -4324,31 +4168,6 @@ class KlettertreffTestCase(BasicMemberTestCase):
         self.assertFalse(self.kt.has_attendee(self.fritz))
 
 
-class EmergencyContactTestCase(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.member = Member.objects.create(**REGISTRATION_DATA)
-        cls.emergency_contact = EmergencyContact.objects.create(member=cls.member)
-
-    def test_str(self):
-        self.assertEqual(str(self.emergency_contact), str(self.member))
-
-
-class MemberDocumentTestCase(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.member = Member.objects.create(**REGISTRATION_DATA)
-        cls.document = MemberDocument.objects.create(member=cls.member)
-
-    def test_str_with_file(self):
-        # Simulate a file name
-        self.document.f.name = "member_documents/test_medical_form.pdf"
-        self.assertEqual(str(self.document), "test_medical_form.pdf")
-
-    def test_str_without_file(self):
-        self.assertEqual(str(self.document), _("Empty"))
-
-
 class InvitationToGroupAdminTestCase(AdminTestCase):
     def setUp(self):
         super().setUp(model=InvitationToGroup, admin=InvitationToGroupAdmin)
@@ -4364,12 +4183,17 @@ class MemberWaitingListFilterTestCase(AdminTestCase):
         self.waiter.invite_to_group(self.staff)
 
 
-class AgeFilterTestCase(MemberWaitingListFilterTestCase):
+class MemberWaitingListFiltersNoValueTestCase(MemberWaitingListFilterTestCase):
     def test_queryset_no_value(self):
-        fil = AgeFilter(None, {}, MemberWaitingList, self.admin)
+        """Every one of these filters is a no-op when no value is selected."""
         qs = MemberWaitingList.objects.all()
-        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
+        for fil_class in (AgeFilter, InvitedToGroupFilter, ConfirmedInvitationToGroupFilter):
+            with self.subTest(fil_class.__name__):
+                fil = fil_class(None, {}, MemberWaitingList, self.admin)
+                self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
 
+
+class AgeFilterTestCase(MemberWaitingListFilterTestCase):
     def test_queryset(self):
         fil = AgeFilter(None, {"age": [12]}, MemberWaitingList, self.admin)
         request = self.factory.get("/")
@@ -4381,11 +4205,6 @@ class AgeFilterTestCase(MemberWaitingListFilterTestCase):
 
 
 class InvitedToGroupFilterTestCase(MemberWaitingListFilterTestCase):
-    def test_queryset_no_value(self):
-        fil = InvitedToGroupFilter(None, {}, MemberWaitingList, self.admin)
-        qs = MemberWaitingList.objects.all()
-        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
-
     def test_queryset(self):
         fil = InvitedToGroupFilter(
             None, {"pending_group_invitation": [self.staff.pk]}, MemberWaitingList, self.admin
@@ -4409,11 +4228,6 @@ class InvitedToGroupFilterTestCase(MemberWaitingListFilterTestCase):
 
 
 class ConfirmedInvitationToGroupFilterTestCase(MemberWaitingListFilterTestCase):
-    def test_queryset_no_value(self):
-        fil = ConfirmedInvitationToGroupFilter(None, {}, MemberWaitingList, self.admin)
-        qs = MemberWaitingList.objects.all()
-        self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
-
     def test_queryset(self):
         fil = ConfirmedInvitationToGroupFilter(
             None, {"confirmed_group_invitation": [self.staff.pk]}, MemberWaitingList, self.admin
@@ -4446,7 +4260,7 @@ class ParticipantFilterTestCase(AdminTestCase):
         NewMemberOnList.objects.create(member=member, memberlist=self.ex)
 
     def test_queryset_no_value(self):
-        fil = InvitedToGroupFilter(None, {}, Freizeit, self.admin)
+        fil = ParticipantFilter(None, {}, Freizeit, self.admin)
         qs = Freizeit.objects.all()
         self.assertQuerySetEqual(fil.queryset(None, qs), qs, ordered=False)
 
