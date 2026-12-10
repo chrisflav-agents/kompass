@@ -10,12 +10,14 @@ import hashlib
 import secrets
 import time
 from functools import partial
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 from urllib.parse import urlencode
 from urllib.parse import urlparse
 
 from contrib.testing import ApiTestMixin
 from contrib.testing import grant_permissions
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -26,8 +28,14 @@ from django.test import override_settings
 from django.test import TestCase
 from django.utils import timezone
 from members.models import DIVERSE
+from members.models import Freizeit
+from members.models import GEMEINSCHAFTS_TOUR
 from members.models import Group
 from members.models import Member
+from members.models import MemberTraining
+from members.models import MemberWaitingList
+from members.models import PermissionMember
+from members.models import TrainingCategory
 from oauth2_provider.models import get_access_token_model
 from oauth2_provider.models import get_application_model
 
@@ -59,36 +67,34 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         )
         cls.group = Group.objects.create(name="Alpenfuechse", year_from=2010, year_to=2015)
 
-    # --- list scoping -----------------------------------------------------
+    # --- list scoping and object retrieval ---------------------------------
+    #
+    # Without a global permission a member sees and opens only themselves;
+    # ``admin_user`` (``list_global_member``/``view_global_member``) sees everyone.
 
-    def test_list_scoped_to_self_without_permissions(self):
-        r = self.client.get("/api/members/", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
-        ids = {m["id"] for m in r.json()}
-        self.assertEqual(ids, {self.owner.pk})
+    def test_list_scoped_to_self_without_permission(self):
+        cases = [
+            (self.owner_user, {self.owner.pk}),
+            (self.admin_user, {self.owner.pk, self.other.pk, self.admin.pk}),
+        ]
+        for user, expected in cases:
+            with self.subTest(user=user.username):
+                r = self.assertStatus(self.call("get", "/api/members/", user=user), 200)
+                self.assertEqual({m["id"] for m in r.json()}, expected)
 
-    def test_list_all_with_global_permission(self):
-        r = self.client.get("/api/members/", **self.auth(self.admin_user))
-        self.assertEqual(r.status_code, 200)
-        ids = {m["id"] for m in r.json()}
-        self.assertEqual(ids, {self.owner.pk, self.other.pk, self.admin.pk})
-
-    # --- object retrieval -------------------------------------------------
-
-    def test_retrieve_self_allowed(self):
-        r = self.client.get("/api/members/{}".format(self.owner.pk), **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
+    def test_retrieve_self_allowed_other_needs_global_permission(self):
+        r = self.assertStatus(
+            self.call("get", "/api/members/{}".format(self.owner.pk), user=self.owner_user), 200
+        )
         body = r.json()
         self.assertEqual(body["id"], self.owner.pk)
         self.assertEqual(body["name"], self.owner.name)
-
-    def test_retrieve_other_forbidden(self):
-        r = self.client.get("/api/members/{}".format(self.other.pk), **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 403)
-
-    def test_retrieve_other_allowed_with_global_permission(self):
-        r = self.client.get("/api/members/{}".format(self.other.pk), **self.auth(self.admin_user))
-        self.assertEqual(r.status_code, 200)
+        self.assertStatus(
+            self.call("get", "/api/members/{}".format(self.other.pk), user=self.owner_user), 403
+        )
+        self.assertStatus(
+            self.call("get", "/api/members/{}".format(self.other.pk), user=self.admin_user), 200
+        )
 
     # --- groups -----------------------------------------------------------
 
@@ -101,35 +107,25 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         """
         self.group.leiters.add(self.owner)
         Group.objects.create(name="Steinboecke", year_from=2010, year_to=2015)
-        r = self.client.get("/api/members/groups", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
+        r = self.assertStatus(self.call("get", "/api/members/groups", user=self.owner_user), 200)
         self.assertEqual([g["name"] for g in r.json()], ["Alpenfuechse"])
 
-    def test_groups_empty_without_permission_and_without_led_groups(self):
-        r = self.client.get("/api/members/groups", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), [])
-
-    def test_groups_empty_for_account_without_member(self):
+    def test_groups_empty_without_led_groups(self):
+        # Neither a plain member nor an account with no member at all leads any.
         bare = User.objects.create_user(username="bare", password="secret", is_staff=True)
-        r = self.client.get("/api/members/groups", **self.auth(bare))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), [])
+        for user in (self.owner_user, bare):
+            with self.subTest(user=user.username):
+                r = self.assertStatus(self.call("get", "/api/members/groups", user=user), 200)
+                self.assertEqual(r.json(), [])
 
     def test_group_leiters_carry_only_an_id_and_a_name(self):
         # The field is typed MemberRef, not MemberBrief: a group listing has no
         # business shipping every youth leader's birth date, email and phone.
+        # (also exercises ``view_group``: the listing shows Alpenfuechse.)
         self.group.leiters.add(self.owner)
-        r = self.client.get("/api/members/groups", **self.auth(self.admin_user))
-        self.assertEqual(r.status_code, 200)
+        r = self.assertStatus(self.call("get", "/api/members/groups", user=self.admin_user), 200)
         group = next(g for g in r.json() if g["id"] == self.group.pk)
         self.assertEqual(group["leiters"], [{"id": self.owner.pk, "name": self.owner.name}])
-
-    def test_groups_listed_with_permission(self):
-        r = self.client.get("/api/members/groups", **self.auth(self.admin_user))
-        self.assertEqual(r.status_code, 200)
-        names = {g["name"] for g in r.json()}
-        self.assertIn("Alpenfuechse", names)
 
     # --- OAuth2 Authorization-Code + PKCE login (the SPA's flow) ----------
 
@@ -167,23 +163,24 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         self.client.logout()
         return parse_qs(urlparse(res["Location"]).query)["code"][0]
 
+    def _token_request(self, **data):
+        return self.client.post(
+            OAUTH_BASE + "/token/",
+            data=urlencode(data),
+            content_type="application/x-www-form-urlencoded",
+        )
+
     def test_authorization_code_pkce_login_then_api_access(self):
         call_command("ensure_frontend_oauth_app", "--redirect-uri", REDIRECT_URI)
         verifier, challenge = self._pkce_pair()
         code = self._authorize(challenge, REDIRECT_URI)
 
-        res = self.client.post(
-            OAUTH_BASE + "/token/",
-            data=urlencode(
-                {
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": REDIRECT_URI,
-                    "client_id": CLIENT_ID,
-                    "code_verifier": verifier,
-                }
-            ),
-            content_type="application/x-www-form-urlencoded",
+        res = self._token_request(
+            grant_type="authorization_code",
+            code=code,
+            redirect_uri=REDIRECT_URI,
+            client_id=CLIENT_ID,
+            code_verifier=verifier,
         )
         self.assertEqual(res.status_code, 200, res.content)
         token = res.json()["access_token"]
@@ -192,46 +189,23 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual({m["id"] for m in r.json()}, {self.owner.pk})
 
-    def test_authorization_code_without_verifier_is_refused(self):
-        # The whole point of PKCE: a stolen code is useless on its own.
-        call_command("ensure_frontend_oauth_app", "--redirect-uri", REDIRECT_URI)
-        _verifier, challenge = self._pkce_pair()
-        code = self._authorize(challenge, REDIRECT_URI)
-
-        res = self.client.post(
-            OAUTH_BASE + "/token/",
-            data=urlencode(
-                {
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": REDIRECT_URI,
-                    "client_id": CLIENT_ID,
-                }
-            ),
-            content_type="application/x-www-form-urlencoded",
-        )
-        self.assertEqual(res.status_code, 400, res.content)
-
-    def test_authorization_code_with_wrong_verifier_is_refused(self):
+    def test_authorization_code_needs_the_right_verifier(self):
+        # PKCE's whole point: a stolen code is useless without the verifier,
+        # and the wrong one is as good as none.
         call_command("ensure_frontend_oauth_app", "--redirect-uri", REDIRECT_URI)
         _verifier, challenge = self._pkce_pair()
         code = self._authorize(challenge, REDIRECT_URI)
         other_verifier, _ = self._pkce_pair()
-
-        res = self.client.post(
-            OAUTH_BASE + "/token/",
-            data=urlencode(
-                {
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": REDIRECT_URI,
-                    "client_id": CLIENT_ID,
-                    "code_verifier": other_verifier,
-                }
-            ),
-            content_type="application/x-www-form-urlencoded",
-        )
-        self.assertEqual(res.status_code, 400, res.content)
+        for extra in ({}, {"code_verifier": other_verifier}):
+            with self.subTest(extra):
+                res = self._token_request(
+                    grant_type="authorization_code",
+                    code=code,
+                    redirect_uri=REDIRECT_URI,
+                    client_id=CLIENT_ID,
+                    **extra,
+                )
+                self.assertEqual(res.status_code, 400, res.content)
 
     def test_password_grant_is_no_longer_accepted(self):
         # The SPA no longer handles passwords, and neither should the provider.
@@ -239,17 +213,11 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         self.owner_user.set_password("secret123")
         self.owner_user.save()
 
-        res = self.client.post(
-            OAUTH_BASE + "/token/",
-            data=urlencode(
-                {
-                    "grant_type": "password",
-                    "username": self.owner_user.username,
-                    "password": "secret123",
-                    "client_id": CLIENT_ID,
-                }
-            ),
-            content_type="application/x-www-form-urlencoded",
+        res = self._token_request(
+            grant_type="password",
+            username=self.owner_user.username,
+            password="secret123",
+            client_id=CLIENT_ID,
         )
         self.assertNotEqual(res.status_code, 200)
 
@@ -360,104 +328,76 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
     # --- member update (write) -------------------------------------------
 
     def test_update_self_allowed(self):
-        r = self.client.patch(
-            "/api/members/{}".format(self.owner.pk),
-            data={"phone_number": "+49 111", "town": "Ludwigsburg"},
-            content_type="application/json",
-            **self.auth(self.owner_user),
-        )
-        self.assertEqual(r.status_code, 200)
-        self.owner.refresh_from_db()
-        self.assertEqual(self.owner.phone_number, "+49 111")
-        self.assertEqual(self.owner.town, "Ludwigsburg")
-
-    def test_update_null_on_blank_string_field_coerced(self):
         # ``iban`` is ``blank=True, null=False``; an explicit ``null`` from the
         # client must be stored as "" rather than raising an IntegrityError.
-        r = self.client.patch(
-            "/api/members/{}".format(self.owner.pk),
-            data={"iban": None},
-            content_type="application/json",
-            **self.auth(self.owner_user),
-        )
-        self.assertEqual(r.status_code, 200)
-        self.owner.refresh_from_db()
-        self.assertEqual(self.owner.iban, "")
+        cases = [
+            (
+                {"phone_number": "+49 111", "town": "Ludwigsburg"},
+                {"phone_number": "+49 111", "town": "Ludwigsburg"},
+            ),
+            ({"iban": None}, {"iban": ""}),
+        ]
+        for payload, expected in cases:
+            with isolated_subtest(self, payload=payload):
+                r = self.call(
+                    "patch",
+                    "/api/members/{}".format(self.owner.pk),
+                    user=self.owner_user,
+                    data=payload,
+                )
+                self.assertStatus(r, 200)
+                self.owner.refresh_from_db()
+                for field, value in expected.items():
+                    self.assertEqual(getattr(self.owner, field), value)
 
     def test_update_other_forbidden(self):
-        r = self.client.patch(
+        r = self.call(
+            "patch",
             "/api/members/{}".format(self.other.pk),
+            user=self.owner_user,
             data={"phone_number": "+49 222"},
-            content_type="application/json",
-            **self.auth(self.owner_user),
         )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(r, 403)
         self.other.refresh_from_db()
         self.assertNotEqual(self.other.phone_number, "+49 222")
 
-    # --- excursions -------------------------------------------------------
+    # --- excursions and trainings: scoped to leadership / ownership -------
 
-    def test_excursion_listing_scoped_to_leadership(self):
-        from members.models import Freizeit
-        from members.models import GEMEINSCHAFTS_TOUR
-
+    def test_excursion_and_training_reads_scoped_to_leadership(self):
         excursion = Freizeit.objects.create(
             name="Zugspitze", tour_type=GEMEINSCHAFTS_TOUR, kilometers_traveled=10, difficulty=1
         )
         excursion.jugendleiter.add(self.owner)
-
-        # The leader sees it...
-        r = self.client.get("/api/members/excursions", **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual({e["id"] for e in r.json()}, {excursion.pk})
-
-        # ...an unrelated member does not.
-        r = self.client.get("/api/members/excursions", **self.auth(self.other_user))
-        self.assertEqual(r.json(), [])
-
-    def test_excursion_detail_authorized(self):
-        from members.models import Freizeit
-        from members.models import GEMEINSCHAFTS_TOUR
-
-        excursion = Freizeit.objects.create(
-            name="Zugspitze", tour_type=GEMEINSCHAFTS_TOUR, kilometers_traveled=10, difficulty=1
-        )
-        excursion.jugendleiter.add(self.owner)
-
-        r = self.client.get(
-            "/api/members/excursions/{}".format(excursion.pk), **self.auth(self.owner_user)
-        )
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["code"], excursion.code)
-
-        r = self.client.get(
-            "/api/members/excursions/{}".format(excursion.pk), **self.auth(self.other_user)
-        )
-        self.assertEqual(r.status_code, 403)
-
-    # --- trainings --------------------------------------------------------
-
-    def test_training_retrieve_own_vs_other(self):
-        from members.models import MemberTraining
-        from members.models import TrainingCategory
-
         category = TrainingCategory.objects.create(name="Grundkurs", permission_needed=False)
         training = MemberTraining.objects.create(
             member=self.owner, title="Kletterkurs", category=category
         )
-
-        # The owner may view their own training (is_oneself)...
-        r = self.client.get(
-            "/api/members/trainings/{}".format(training.pk), **self.auth(self.owner_user)
-        )
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["category"], "Grundkurs")
-
-        # ...another member may not.
-        r = self.client.get(
-            "/api/members/trainings/{}".format(training.pk), **self.auth(self.other_user)
-        )
-        self.assertEqual(r.status_code, 403)
+        # (label, list path or None, detail path, a field the detail body must show)
+        cases = [
+            (
+                "excursion",
+                "/api/members/excursions",
+                "/api/members/excursions/{}".format(excursion.pk),
+                ("code", excursion.code),
+            ),
+            # The owner may view their own training (is_oneself); another member may not.
+            (
+                "training",
+                None,
+                "/api/members/trainings/{}".format(training.pk),
+                ("category", "Grundkurs"),
+            ),
+        ]
+        for label, list_path, detail_path, (field, value) in cases:
+            with self.subTest(label):
+                if list_path:
+                    r = self.assertStatus(self.call("get", list_path, user=self.owner_user), 200)
+                    self.assertEqual({e["id"] for e in r.json()}, {excursion.pk})
+                    r = self.assertStatus(self.call("get", list_path, user=self.other_user), 200)
+                    self.assertEqual(r.json(), [])
+                r = self.assertStatus(self.call("get", detail_path, user=self.owner_user), 200)
+                self.assertEqual(r.json()[field], value)
+                self.assertStatus(self.call("get", detail_path, user=self.other_user), 403)
 
     # --- workflow actions -------------------------------------------------
 
@@ -474,55 +414,59 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
             confirmed_alternative_mail=mail_confirmed,
         )
 
-    def test_request_echo_self_allowed(self):
-        r = self.client.post(
-            "/api/members/{}/request-echo".format(self.owner.pk), **self.auth(self.owner_user)
+    def test_request_echo_self_allowed_other_forbidden(self):
+        # The newsletter opt-out covers bulk mail, not the echo (Feedback #8),
+        # so an echo is sent whether or not the owner gets the newsletter.
+        for newsletter in (True, False):
+            with isolated_subtest(self, newsletter=newsletter):
+                self.owner.gets_newsletter = newsletter
+                self.owner.save()
+                mail.outbox = []
+                r = self.call(
+                    "post",
+                    "/api/members/{}/request-echo".format(self.owner.pk),
+                    user=self.owner_user,
+                )
+                self.assertStatus(r, 200)
+                self.assertEqual(len(mail.outbox), 1)
+                self.owner.refresh_from_db()
+                self.assertEqual(self.owner.gets_newsletter, newsletter)
+        r = self.call(
+            "post", "/api/members/{}/request-echo".format(self.other.pk), user=self.owner_user
         )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertTrue(len(mail.outbox) >= 1)
+        self.assertStatus(r, 403)
 
-    def test_request_echo_other_forbidden(self):
-        r = self.client.post(
-            "/api/members/{}/request-echo".format(self.other.pk), **self.auth(self.owner_user)
+    def test_unconfirm_self_allowed_other_forbidden(self):
+        r = self.call(
+            "post", "/api/members/{}/unconfirm".format(self.owner.pk), user=self.owner_user
         )
-        self.assertEqual(r.status_code, 403)
-
-    def test_request_echo_without_newsletter_sends_mail(self):
-        # The newsletter opt-out covers bulk mail, not the echo (Feedback #8).
-        self.owner.gets_newsletter = False
-        self.owner.save()
-        mail.outbox = []
-        r = self.client.post(
-            "/api/members/{}/request-echo".format(self.owner.pk), **self.auth(self.owner_user)
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(mail.outbox), 1)
-        self.owner.refresh_from_db()
-        self.assertFalse(self.owner.gets_newsletter)
-
-    def test_unconfirm_self_allowed(self):
-        r = self.client.post(
-            "/api/members/{}/unconfirm".format(self.owner.pk), **self.auth(self.owner_user)
-        )
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertStatus(r, 200)
         self.owner.refresh_from_db()
         self.assertFalse(self.owner.confirmed)
-
-    def test_unconfirm_other_forbidden(self):
-        r = self.client.post(
-            "/api/members/{}/unconfirm".format(self.other.pk), **self.auth(self.owner_user)
+        r = self.call(
+            "post", "/api/members/{}/unconfirm".format(self.other.pk), user=self.owner_user
         )
-        self.assertEqual(r.status_code, 403)
+        self.assertStatus(r, 403)
 
-    def test_invite_as_user_forbidden_without_permission(self):
-        r = self.client.post(
-            "/api/members/{}/invite-as-user".format(self.other.pk), **self.auth(self.owner_user)
+    def test_invite_as_user_and_password_reset_refused(self):
+        inviter = grant(self.admin_user, "may_invite_as_user")
+        domain = settings.ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER[0]
+        no_user = Member.objects.create(
+            prename="NoUser", lastname="Test", email="nouser@{}".format(domain), gender=DIVERSE
         )
-        self.assertEqual(r.status_code, 403)
+        # (label, actor, path, member, expected status)
+        cases = [
+            ("no permission", self.owner_user, "invite-as-user", self.other, 403),
+            # self.other has the (external) TEST_MAIL address → cannot be invited.
+            ("external email", inviter, "invite-as-user", self.other, 422),
+            ("no linked user", inviter, "request-password-reset", no_user, 422),
+        ]
+        for label, actor, path, member, status in cases:
+            with self.subTest(label):
+                r = self.call("post", "/api/members/{}/{}".format(member.pk, path), user=actor)
+                self.assertStatus(r, status)
 
     def test_invite_as_user_success(self):
-        from django.core import mail
-
         inviter = grant(self.admin_user, "may_invite_as_user")
         domain = settings.ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER[0]
         member = Member.objects.create(
@@ -544,8 +488,6 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
     def test_invite_and_reset_need_to_view_the_member(self):
         # The admin only offers these on members the caller can open; the
         # global ``may_invite_as_user`` alone does not reach any member.
-        from django.core import mail
-
         domain = settings.ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER[0]
         invitee = Member.objects.create(
             prename="Invitee",
@@ -573,49 +515,21 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
             self.assertEqual(member.invite_as_user_key, "")
         self.assertEqual(mail.outbox, [])
 
-    def test_invite_as_user_rejected_for_external_email(self):
-        inviter = grant(self.admin_user, "may_invite_as_user")
-        # self.other has the (external) TEST_MAIL address → cannot be invited.
-        r = self.client.post(
-            "/api/members/{}/invite-as-user".format(self.other.pk), **self.auth(inviter)
-        )
-        self.assertEqual(r.status_code, 422)
-
-    def test_request_password_reset_requires_linked_user(self):
-        inviter = grant(self.admin_user, "may_invite_as_user")
-        domain = settings.ALLOWED_EMAIL_DOMAINS_FOR_INVITE_AS_USER[0]
-        member = Member.objects.create(
-            prename="NoUser",
-            lastname="Test",
-            birth_date=timezone.now().date(),
-            email="nouser@{}".format(domain),
-            gender=DIVERSE,
-        )
-        r = self.client.post(
-            "/api/members/{}/request-password-reset".format(member.pk), **self.auth(inviter)
-        )
-        self.assertEqual(r.status_code, 422)
-
-    def test_confirm_registration_success(self):
+    def test_confirm_registration(self):
         manager = grant(self.admin_user, "may_manage_all_registrations")
-        reg = self.make_unconfirmed("Confirmable", mail_confirmed=True)
-        r = self.client.post("/api/members/{}/confirm".format(reg.pk), **self.auth(manager))
-        self.assertEqual(r.status_code, 200, r.content)
-        reg.refresh_from_db()
-        self.assertTrue(reg.confirmed)
-
-    def test_confirm_registration_rejected_with_unconfirmed_mail(self):
-        manager = grant(self.admin_user, "may_manage_all_registrations")
-        reg = self.make_unconfirmed("Pending", mail_confirmed=False)
-        r = self.client.post("/api/members/{}/confirm".format(reg.pk), **self.auth(manager))
-        self.assertEqual(r.status_code, 422)
-        reg.refresh_from_db()
-        self.assertFalse(reg.confirmed)
-
-    def test_confirm_registration_forbidden_without_permission(self):
-        reg = self.make_unconfirmed("Guarded")
-        r = self.client.post("/api/members/{}/confirm".format(reg.pk), **self.auth(self.owner_user))
-        self.assertEqual(r.status_code, 403)
+        # (actor, mail confirmed, expected status, expected confirmed)
+        cases = [
+            (manager, True, 200, True),
+            (manager, False, 422, False),
+            (self.owner_user, True, 403, False),
+        ]
+        for actor, mail_confirmed, status, confirmed in cases:
+            with isolated_subtest(self, actor=actor.username, mail_confirmed=mail_confirmed):
+                reg = self.make_unconfirmed("Reg", mail_confirmed=mail_confirmed)
+                r = self.call("post", "/api/members/{}/confirm".format(reg.pk), user=actor)
+                self.assertStatus(r, status)
+                reg.refresh_from_db()
+                self.assertEqual(reg.confirmed, confirmed)
 
     def make_alt_unconfirmed(self, prename, mail_confirmed=True):
         """A registration whose alternative email is set but unconfirmed."""
@@ -650,8 +564,6 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
     def test_force_confirm_registration_by_object_permission(self):
         # ``change_obj`` admits whoever may change the registration, without
         # ``may_manage_all_registrations`` -- as for the plain confirmation.
-        from members.models import PermissionMember
-
         reg = self.make_alt_unconfirmed("Delegated")
         reg.group.add(self.group)
         PermissionMember.objects.create(member=self.owner).change_groups.add(self.group)
@@ -660,39 +572,51 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         reg.refresh_from_db()
         self.assertTrue(reg.confirmed)
 
-    def test_force_confirm_registration_requires_acknowledgement(self):
+    def test_force_confirm_registration_rejected(self):
         manager = grant(self.admin_user, "may_manage_all_registrations")
-        reg = self.make_alt_unconfirmed("Hasty")
-        for body in ({}, {"acknowledge": False}):
-            r = self.force_confirm(reg, manager, body)
-            self.assertEqual(r.status_code, 422, r.content)
-            self.assertIn("acknowledge", r.json()["errors"])
-        reg.refresh_from_db()
-        self.assertFalse(reg.confirmed)
-        self.assertFalse(reg.confirmed_alternative_mail)
 
-    def test_force_confirm_registration_rejected_with_unconfirmed_primary_mail(self):
-        manager = grant(self.admin_user, "may_manage_all_registrations")
-        reg = self.make_alt_unconfirmed("Unreachable", mail_confirmed=False)
-        r = self.force_confirm(reg, manager, {"acknowledge": True})
-        self.assertEqual(r.status_code, 422)
-        reg.refresh_from_db()
-        self.assertFalse(reg.confirmed)
-        self.assertFalse(reg.confirmed_alternative_mail)
+        def confirmed_alt():
+            # Already confirmed: the plain confirmation applies, nothing to override.
+            reg = self.make_unconfirmed("ConfirmedAlt")
+            reg.alternative_email = "alt@example.com"
+            reg.save()
+            return reg
 
-    def test_force_confirm_registration_rejected_without_unconfirmed_alternative_mail(self):
-        manager = grant(self.admin_user, "may_manage_all_registrations")
-        # No alternative email at all, and one that is already confirmed: the
-        # plain confirmation applies, there is nothing to override.
-        plain = self.make_unconfirmed("Plain")
-        confirmed_alt = self.make_unconfirmed("ConfirmedAlt")
-        confirmed_alt.alternative_email = "alt@example.com"
-        confirmed_alt.save()
-        for reg in (plain, confirmed_alt):
-            r = self.force_confirm(reg, manager, {"acknowledge": True})
-            self.assertEqual(r.status_code, 422)
-            reg.refresh_from_db()
-            self.assertFalse(reg.confirmed)
+        # (label, registration, body, error field or None)
+        cases = [
+            ("no acknowledgement", lambda: self.make_alt_unconfirmed("Hasty"), {}, "acknowledge"),
+            (
+                "acknowledge false",
+                lambda: self.make_alt_unconfirmed("Hasty"),
+                {"acknowledge": False},
+                "acknowledge",
+            ),
+            (
+                "primary mail unconfirmed",
+                lambda: self.make_alt_unconfirmed("Unreachable", mail_confirmed=False),
+                {"acknowledge": True},
+                None,
+            ),
+            (
+                "no alternative email",
+                lambda: self.make_unconfirmed("Plain"),
+                {"acknowledge": True},
+                None,
+            ),
+            ("alternative mail confirmed", confirmed_alt, {"acknowledge": True}, None),
+        ]
+        for label, make_reg, body, error_field in cases:
+            with isolated_subtest(self, label=label):
+                reg = make_reg()
+                had_alt_confirmed = reg.confirmed_alternative_mail
+                r = self.force_confirm(reg, manager, body)
+                self.assertStatus(r, 422)
+                if error_field:
+                    self.assertIn(error_field, r.json()["errors"])
+                reg.refresh_from_db()
+                self.assertFalse(reg.confirmed)
+                # The override must not have confirmed what was not already.
+                self.assertEqual(reg.confirmed_alternative_mail, had_alt_confirmed)
 
     def test_force_confirm_registration_forbidden_without_permission(self):
         reg = self.make_alt_unconfirmed("Guarded")
@@ -710,46 +634,30 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         r = self.force_confirm(self.other, manager, {"acknowledge": True})
         self.assertEqual(r.status_code, 404)
 
-    def test_request_registration_form_for_registration(self):
+    def test_request_registration_form(self):
         manager = grant(self.admin_user, "may_manage_all_registrations")
-        reg = self.make_unconfirmed("Uploader")
-        r = self.client.post(
-            "/api/members/{}/request-registration-form".format(reg.pk), **self.auth(manager)
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        reg.refresh_from_db()
-        self.assertTrue(reg.upload_registration_form_key)
-        self.assertEqual(len(mail.outbox), 1)
-
-    def test_request_registration_form_for_registration_forbidden_without_permission(self):
-        reg = self.make_unconfirmed("Guarded")
-        r = self.client.post(
-            "/api/members/{}/request-registration-form".format(reg.pk),
-            **self.auth(self.owner_user),
-        )
-        self.assertEqual(r.status_code, 403)
-        reg.refresh_from_db()
-        self.assertFalse(reg.upload_registration_form_key)
-        self.assertEqual(len(mail.outbox), 0)
-
-    def test_request_registration_form_for_member_needs_member_permission(self):
-        # Managing registrations does not reach confirmed members.
-        manager = grant(self.admin_user, "may_manage_all_registrations")
-        r = self.client.post(
-            "/api/members/{}/request-registration-form".format(self.other.pk),
-            **self.auth(manager),
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertEqual(len(mail.outbox), 0)
-
-    def test_request_registration_form_unknown_member(self):
-        manager = grant(self.admin_user, "may_manage_all_registrations")
-        r = self.client.post("/api/members/999999/request-registration-form", **self.auth(manager))
-        self.assertEqual(r.status_code, 404)
+        # (label, actor, member to use, expected status)
+        cases = [
+            ("registration", manager, lambda: self.make_unconfirmed("Uploader"), 200),
+            ("no permission", self.owner_user, lambda: self.make_unconfirmed("Guarded"), 403),
+            # Managing registrations does not reach confirmed members.
+            ("confirmed member", manager, lambda: self.other, 403),
+            ("unknown member", manager, lambda: SimpleNamespace(pk=999999), 404),
+        ]
+        for label, actor, make_member, status in cases:
+            with isolated_subtest(self, label=label):
+                mail.outbox = []
+                reg = make_member()
+                r = self.call(
+                    "post", "/api/members/{}/request-registration-form".format(reg.pk), user=actor
+                )
+                self.assertStatus(r, status)
+                self.assertEqual(len(mail.outbox), 1 if status == 200 else 0)
+                if label != "unknown member":
+                    reg.refresh_from_db()
+                    self.assertEqual(bool(reg.upload_registration_form_key), status == 200)
 
     def test_demote_to_waiter_success(self):
-        from members.models import MemberWaitingList
-
         manager = grant(self.admin_user, "may_manage_all_registrations")
         reg = self.make_unconfirmed("Demotable")
         r = self.client.post(
@@ -760,8 +668,6 @@ class MembersApiTestCase(ApiTestMixin, TestCase):
         self.assertTrue(MemberWaitingList.objects.filter(prename="Demotable").exists())
 
     def test_request_mail_confirmation_success(self):
-        from django.core import mail
-
         manager = grant(self.admin_user, "may_manage_all_registrations")
         reg = self.make_unconfirmed("Reminded", mail_confirmed=False)
         r = self.client.post(

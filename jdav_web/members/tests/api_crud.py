@@ -17,6 +17,7 @@ import uuid
 from types import SimpleNamespace
 
 from contrib.testing import ApiTestMixin
+from contrib.testing import isolated_subtest
 from contrib.testing import make_member_user
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -73,39 +74,40 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
     # --- groups -----------------------------------------------------------
 
     def test_create_group(self):
-        r = self.post(
-            "/api/members/groups",
-            {"name": "Gemsen", "year_from": 2012, "year_to": 2016, "leiter_ids": []},
-            **self.as_admin("add_group"),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        group = Group.objects.get(name="Gemsen")
-        self.assertEqual(group.year_from, 2012)
-
-    def test_create_group_applies_leiters(self):
-        r = self.post(
-            "/api/members/groups",
-            {"name": "Murmeltiere", "leiter_ids": [self.member.pk]},
-            **self.as_admin("add_group"),
-        )
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(list(Group.objects.get(name="Murmeltiere").leiters.all()), [self.member])
-
-    def test_create_group_forbidden(self):
-        r = self.post("/api/members/groups", {"name": "Nope"}, **self.auth(self.plain_user))
-        self.assertEqual(r.status_code, 403)
-        self.assertFalse(Group.objects.filter(name="Nope").exists())
+        # Scalars and the leiter relation take different paths through the
+        # create route, so both get a row.
+        cases = [
+            (
+                {"name": "Gemsen", "year_from": 2012, "year_to": 2016, "leiter_ids": []},
+                lambda g: self.assertEqual(g.year_from, 2012),
+            ),
+            (
+                {"name": "Murmeltiere", "leiter_ids": [self.member.pk]},
+                lambda g: self.assertEqual(list(g.leiters.all()), [self.member]),
+            ),
+        ]
+        for payload, check in cases:
+            with isolated_subtest(self, name=payload["name"]):
+                r = self.post("/api/members/groups", payload, **self.as_admin("add_group"))
+                self.assertStatus(r, 201)
+                check(Group.objects.get(name=payload["name"]))
 
     def test_update_group(self):
+        address = EmailAddress.objects.create(name="jugend")
         r = self.patch(
             "/api/members/groups/{}".format(self.group.pk),
-            {"description": "Klettern", "leiter_ids": [self.member.pk]},
+            {
+                "description": "Klettern",
+                "leiter_ids": [self.member.pk],
+                "contact_email_id": address.pk,
+            },
             **self.as_admin("change_group"),
         )
         self.assertEqual(r.status_code, 200, r.content)
         self.group.refresh_from_db()
         self.assertEqual(self.group.description, "Klettern")
         self.assertEqual(list(self.group.leiters.all()), [self.member])
+        self.assertEqual(self.group.contact_email, address)
 
     def test_delete_group(self):
         r = self.client.delete(
@@ -114,40 +116,34 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(r.status_code, 204, r.content)
         self.assertFalse(Group.objects.filter(pk=self.group.pk).exists())
 
-    def test_delete_youth_leader_group_refused(self):
+    def test_youth_leader_group_is_protected(self):
+        # Neither deleting nor renaming the group every youth-leader check
+        # keys off is allowed, however the caller is otherwise permissioned.
         group = Group.objects.get(name=settings.YOUTH_LEADER_GROUP)
-        r = self.client.delete(
-            "/api/members/groups/{}".format(group.pk), **self.as_admin("delete_group")
-        )
-        self.assertEqual(r.status_code, 409, r.content)
-        self.assertEqual(
-            r.json(),
-            {
-                "detail": "Die Jugendleitergruppe {} kann nicht gelöscht werden.".format(
-                    settings.YOUTH_LEADER_GROUP
-                )
-            },
-        )
-        self.assertTrue(Group.objects.filter(pk=group.pk).exists())
-
-    def test_rename_youth_leader_group_refused(self):
-        group = Group.objects.get(name=settings.YOUTH_LEADER_GROUP)
-        r = self.patch(
-            "/api/members/groups/{}".format(group.pk),
-            {"name": "Leitende"},
-            **self.as_admin("change_group"),
-        )
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertIn("name", r.json()["errors"])
-        group.refresh_from_db()
-        self.assertEqual(group.name, settings.YOUTH_LEADER_GROUP)
-
-    def test_delete_group_forbidden(self):
-        r = self.client.delete(
-            "/api/members/groups/{}".format(self.group.pk), **self.auth(self.plain_user)
-        )
-        self.assertEqual(r.status_code, 403)
-        self.assertTrue(Group.objects.filter(pk=self.group.pk).exists())
+        with isolated_subtest(self, action="delete"):
+            r = self.client.delete(
+                "/api/members/groups/{}".format(group.pk), **self.as_admin("delete_group")
+            )
+            self.assertStatus(r, 409)
+            self.assertEqual(
+                r.json(),
+                {
+                    "detail": "Die Jugendleitergruppe {} kann nicht gelöscht werden.".format(
+                        settings.YOUTH_LEADER_GROUP
+                    )
+                },
+            )
+            self.assertTrue(Group.objects.filter(pk=group.pk).exists())
+        with isolated_subtest(self, action="rename"):
+            r = self.patch(
+                "/api/members/groups/{}".format(group.pk),
+                {"name": "Leitende"},
+                **self.as_admin("change_group"),
+            )
+            self.assertStatus(r, 422)
+            self.assertIn("name", r.json()["errors"])
+            group.refresh_from_db()
+            self.assertEqual(group.name, settings.YOUTH_LEADER_GROUP)
 
     # --- members ----------------------------------------------------------
 
@@ -178,14 +174,6 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         r = self.post("/api/members/", {**payload, "group_ids": []}, **headers)
         self.assertEqual(r.status_code, 201, r.content)
         self.assertFalse(Member.objects.get(prename="Neue", lastname="Person").group.exists())
-
-    def test_create_member_forbidden(self):
-        r = self.post(
-            "/api/members/",
-            {"prename": "Nicht", "lastname": "Erlaubt", "gender": DIVERSE},
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
 
     def test_delete_member(self):
         victim = Member.objects.create(
@@ -233,14 +221,6 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(list(excursion.groups.all()), [self.group])
         self.assertEqual(list(excursion.jugendleiter.all()), [self.member])
 
-    def test_create_excursion_forbidden(self):
-        r = self.post(
-            "/api/members/excursions",
-            {"name": "Nope", "difficulty": 1, "tour_type": GEMEINSCHAFTS_TOUR},
-            **self.auth(self.plain_user),
-        )
-        self.assertEqual(r.status_code, 403)
-
     def test_update_excursion(self):
         excursion = self._excursion()
         excursion.jugendleiter.add(self.member)
@@ -262,6 +242,35 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         )
         self.assertEqual(r.status_code, 204, r.content)
         self.assertFalse(Freizeit.objects.filter(pk=excursion.pk).exists())
+
+    def test_write_actions_forbidden_without_permission(self):
+        # One caller with no permissions at all, across the create/delete
+        # routes that each have their own dedicated success test: the gate
+        # refuses the request and leaves the database untouched.
+        cases = [
+            ("create group", "post", "/api/members/groups", {"name": "Nope"}),
+            (
+                "create member",
+                "post",
+                "/api/members/",
+                {"prename": "Nicht", "lastname": "Erlaubt", "gender": DIVERSE},
+            ),
+            (
+                "create excursion",
+                "post",
+                "/api/members/excursions",
+                {"name": "Nope", "difficulty": 1, "tour_type": GEMEINSCHAFTS_TOUR},
+            ),
+            ("delete group", "delete", "/api/members/groups/{}".format(self.group.pk), None),
+        ]
+        for label, method, path, payload in cases:
+            with self.subTest(label):
+                r = self.call(method, path, user=self.plain_user, data=payload)
+                self.assertStatus(r, 403)
+        self.assertFalse(Group.objects.filter(name="Nope").exists())
+        self.assertFalse(Member.objects.filter(prename="Nicht").exists())
+        self.assertFalse(Freizeit.objects.filter(name="Nope").exists())
+        self.assertTrue(Group.objects.filter(pk=self.group.pk).exists())
 
     # --- trainings --------------------------------------------------------
 
@@ -365,112 +374,73 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
 
     # --- categories -------------------------------------------------------
 
-    def test_activity_category_crud(self):
-        headers = self.as_admin(
-            "add_activitycategory",
-            "view_activitycategory",
-            "change_activitycategory",
-            "delete_activitycategory",
-        )
-        created = self.post(
-            "/api/members/activity-categories",
-            {"name": "Kletterabend", "ljp_category": "Klettern", "description": "Halle"},
-            **headers,
-        )
-        self.assertEqual(created.status_code, 201, created.content)
-        category_id = created.json()["id"]
-
-        fetched = self.client.get(
-            "/api/members/activity-categories/{}".format(category_id), **headers
-        )
-        self.assertEqual(fetched.status_code, 200, fetched.content)
-        self.assertEqual(fetched.json()["name"], "Kletterabend")
-
-        updated = self.patch(
-            "/api/members/activity-categories/{}".format(category_id),
-            {"description": "Fels"},
-            **headers,
-        )
-        self.assertEqual(updated.status_code, 200, updated.content)
-        self.assertEqual(ActivityCategory.objects.get(pk=category_id).description, "Fels")
-
-        removed = self.client.delete(
-            "/api/members/activity-categories/{}".format(category_id), **headers
-        )
-        self.assertEqual(removed.status_code, 204, removed.content)
-        self.assertFalse(ActivityCategory.objects.filter(pk=category_id).exists())
-
-    def test_training_category_crud(self):
-        headers = self.as_admin(
-            "add_trainingcategory",
-            "view_trainingcategory",
-            "change_trainingcategory",
-            "delete_trainingcategory",
-        )
-        created = self.post(
-            "/api/members/training-categories",
-            {"name": "Grundkurs", "permission_needed": False},
-            **headers,
-        )
-        self.assertEqual(created.status_code, 201, created.content)
-        category_id = created.json()["id"]
-
-        fetched = self.client.get(
-            "/api/members/training-categories/{}".format(category_id), **headers
-        )
-        self.assertEqual(fetched.status_code, 200, fetched.content)
-
-        updated = self.patch(
-            "/api/members/training-categories/{}".format(category_id),
-            {"permission_needed": True},
-            **headers,
-        )
-        self.assertEqual(updated.status_code, 200, updated.content)
-        self.assertTrue(TrainingCategory.objects.get(pk=category_id).permission_needed)
-
-        removed = self.client.delete(
-            "/api/members/training-categories/{}".format(category_id), **headers
-        )
-        self.assertEqual(removed.status_code, 204, removed.content)
-
-    # --- Klettertreff -----------------------------------------------------
-
-    def test_klettertreff_crud(self):
-        headers = self.as_admin(
-            "add_klettertreff", "change_klettertreff", "delete_klettertreff", "view_klettertreff"
-        )
-        created = self.post(
-            "/api/members/klettertreff",
-            {"group_id": self.group.pk, "location": "Halle", "topic": "Vorstieg"},
-            **headers,
-        )
-        self.assertEqual(created.status_code, 201, created.content)
-        treff_id = created.json()["id"]
-
-        updated = self.patch(
-            "/api/members/klettertreff/{}".format(treff_id), {"topic": "Toprope"}, **headers
-        )
-        self.assertEqual(updated.status_code, 200, updated.content)
-        self.assertEqual(Klettertreff.objects.get(pk=treff_id).topic, "Toprope")
-
-        removed = self.client.delete("/api/members/klettertreff/{}".format(treff_id), **headers)
-        self.assertEqual(removed.status_code, 204, removed.content)
-        self.assertFalse(Klettertreff.objects.filter(pk=treff_id).exists())
-
-    # --- note lists -------------------------------------------------------
-
-    def test_note_list_crud(self):
-        headers = self.as_admin(
-            "add_membernotelist", "delete_membernotelist", "view_membernotelist"
-        )
-        created = self.post("/api/members/note-lists", {"title": "Ausfahrt"}, **headers)
-        self.assertEqual(created.status_code, 201, created.content)
-        list_id = created.json()["id"]
-        self.assertEqual(MemberNoteList.objects.get(pk=list_id).title, "Ausfahrt")
-
-        removed = self.client.delete("/api/members/note-lists/{}".format(list_id), **headers)
-        self.assertEqual(removed.status_code, 204, removed.content)
-        self.assertFalse(MemberNoteList.objects.filter(pk=list_id).exists())
+    def test_selector_and_klettertreff_crud(self):
+        # The four "plain" resources: create, optionally fetch and update,
+        # then delete, each gated on its own add/view/change/delete codename.
+        cases = [
+            dict(
+                path="/api/members/activity-categories",
+                perms=("add_activitycategory", "view_activitycategory", "change_activitycategory"),
+                create={"name": "Kletterabend", "ljp_category": "Klettern", "description": "Halle"},
+                model=ActivityCategory,
+                create_check=None,
+                fetch_check=lambda body: self.assertEqual(body["name"], "Kletterabend"),
+                update={"description": "Fels"},
+                update_check=lambda obj: self.assertEqual(obj.description, "Fels"),
+            ),
+            dict(
+                path="/api/members/training-categories",
+                perms=("add_trainingcategory", "view_trainingcategory", "change_trainingcategory"),
+                create={"name": "Grundkurs", "permission_needed": False},
+                model=TrainingCategory,
+                create_check=None,
+                fetch_check=lambda body: None,
+                update={"permission_needed": True},
+                update_check=lambda obj: self.assertTrue(obj.permission_needed),
+            ),
+            dict(
+                path="/api/members/klettertreff",
+                perms=("add_klettertreff", "change_klettertreff", "view_klettertreff"),
+                create={"group_id": self.group.pk, "location": "Halle", "topic": "Vorstieg"},
+                model=Klettertreff,
+                create_check=None,
+                fetch_check=None,
+                update={"topic": "Toprope"},
+                update_check=lambda obj: self.assertEqual(obj.topic, "Toprope"),
+            ),
+            dict(
+                path="/api/members/note-lists",
+                perms=("add_membernotelist", "view_membernotelist"),
+                create={"title": "Ausfahrt"},
+                model=MemberNoteList,
+                create_check=lambda obj: self.assertEqual(obj.title, "Ausfahrt"),
+                fetch_check=None,
+                update=None,
+                update_check=None,
+            ),
+        ]
+        for case in cases:
+            with isolated_subtest(self, path=case["path"]):
+                delete_perm = "delete_{}".format(case["model"]._meta.model_name)
+                headers = self.as_admin(*case["perms"], delete_perm)
+                created = self.post(case["path"], case["create"], **headers)
+                self.assertStatus(created, 201)
+                object_id = created.json()["id"]
+                if case["create_check"] is not None:
+                    case["create_check"](case["model"].objects.get(pk=object_id))
+                if case["fetch_check"] is not None:
+                    fetched = self.client.get("{}/{}".format(case["path"], object_id), **headers)
+                    self.assertStatus(fetched, 200)
+                    case["fetch_check"](fetched.json())
+                if case["update"] is not None:
+                    updated = self.patch(
+                        "{}/{}".format(case["path"], object_id), case["update"], **headers
+                    )
+                    self.assertStatus(updated, 200)
+                    case["update_check"](case["model"].objects.get(pk=object_id))
+                removed = self.client.delete("{}/{}".format(case["path"], object_id), **headers)
+                self.assertStatus(removed, 204)
+                self.assertFalse(case["model"].objects.filter(pk=object_id).exists())
 
     # --- registrations ----------------------------------------------------
 
@@ -484,18 +454,6 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         )
         member.group.add(self.group)
         return MemberUnconfirmedProxy.objects.get(pk=member.pk)
-
-    def test_list_and_retrieve_registration(self):
-        registration = self._registration()
-        headers = self.as_admin("may_manage_all_registrations")
-        listed = self.client.get("/api/members/registrations", **headers)
-        self.assertEqual(listed.status_code, 200, listed.content)
-        self.assertIn(registration.pk, {row["id"] for row in listed.json()})
-
-        fetched = self.client.get(
-            "/api/members/registrations/{}".format(registration.pk), **headers
-        )
-        self.assertEqual(fetched.status_code, 200, fetched.content)
 
     def test_update_registration(self):
         registration = self._registration()
@@ -528,16 +486,6 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
             birth_date=timezone.now().date(),
         )
 
-    def test_list_and_retrieve_waiter(self):
-        waiter = self._waiter()
-        headers = self.as_admin("list_global_memberwaitinglist", "view_global_memberwaitinglist")
-        listed = self.client.get("/api/members/waiters", **headers)
-        self.assertEqual(listed.status_code, 200, listed.content)
-        self.assertIn(waiter.pk, {row["id"] for row in listed.json()})
-
-        fetched = self.client.get("/api/members/waiters/{}".format(waiter.pk), **headers)
-        self.assertEqual(fetched.status_code, 200, fetched.content)
-
     def test_delete_waiter(self):
         waiter = self._waiter()
         r = self.client.delete(
@@ -547,51 +495,62 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(r.status_code, 204, r.content)
         self.assertFalse(MemberWaitingList.objects.filter(pk=waiter.pk).exists())
 
-    def test_request_wait_confirmation_sends_mail(self):
+    def test_list_and_retrieve(self):
+        # The listing shows the target and the detail route opens it, for
+        # every "plain" list/retrieve pair that has no dedicated CRUD test.
+        registration = self._registration()
         waiter = self._waiter()
-        mail.outbox = []
-        r = self.post(
-            "/api/members/waiters/{}/request-wait-confirmation".format(waiter.pk),
-            {},
-            **self.as_admin("change_global_memberwaitinglist", "view_global_memberwaitinglist"),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(mail.outbox), 1)
+        cases = [
+            (
+                "/api/members/registrations",
+                registration,
+                self.as_admin("may_manage_all_registrations"),
+            ),
+            (
+                "/api/members/waiters",
+                waiter,
+                self.as_admin("list_global_memberwaitinglist", "view_global_memberwaitinglist"),
+            ),
+        ]
+        for list_path, target, headers in cases:
+            with self.subTest(list_path):
+                listed = self.client.get(list_path, **headers)
+                self.assertStatus(listed, 200)
+                self.assertIn(target.pk, {row["id"] for row in listed.json()})
+                fetched = self.client.get("{}/{}".format(list_path, target.pk), **headers)
+                self.assertStatus(fetched, 200)
 
-    def test_request_waiter_mail_confirmation_sends_mail(self):
+    # --- member- and waiter-scoped mail actions ----------------------------
+
+    def test_mail_actions_send_one_mail(self):
         waiter = self._waiter()
-        waiter.mail_confirmed = False
-        waiter.save()
-        mail.outbox = []
-        r = self.post(
-            "/api/members/waiters/{}/request-mail-confirmation".format(waiter.pk),
-            {},
-            **self.as_admin("change_global_memberwaitinglist", "view_global_memberwaitinglist"),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(mail.outbox), 1)
-
-    # --- member-scoped mail actions ---------------------------------------
-
-    def test_request_echo_sends_mail(self):
-        mail.outbox = []
-        r = self.post(
-            "/api/members/{}/request-echo".format(self.member.pk),
-            {},
-            **self.as_admin("change_global_member", "view_global_member"),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(mail.outbox), 1)
-
-    def test_request_registration_form_sends_mail(self):
-        mail.outbox = []
-        r = self.post(
-            "/api/members/{}/request-registration-form".format(self.member.pk),
-            {},
-            **self.as_admin("change_global_member", "view_global_member"),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(mail.outbox), 1)
+        unconfirmed_waiter = self._waiter()
+        unconfirmed_waiter.mail_confirmed = False
+        unconfirmed_waiter.save()
+        cases = [
+            (
+                "/api/members/waiters/{}/request-wait-confirmation".format(waiter.pk),
+                self.as_admin("change_global_memberwaitinglist", "view_global_memberwaitinglist"),
+            ),
+            (
+                "/api/members/waiters/{}/request-mail-confirmation".format(unconfirmed_waiter.pk),
+                self.as_admin("change_global_memberwaitinglist", "view_global_memberwaitinglist"),
+            ),
+            (
+                "/api/members/{}/request-echo".format(self.member.pk),
+                self.as_admin("change_global_member", "view_global_member"),
+            ),
+            (
+                "/api/members/{}/request-registration-form".format(self.member.pk),
+                self.as_admin("change_global_member", "view_global_member"),
+            ),
+        ]
+        for path, headers in cases:
+            with isolated_subtest(self, path=path):
+                mail.outbox = []
+                r = self.post(path, {}, **headers)
+                self.assertStatus(r, 200)
+                self.assertEqual(len(mail.outbox), 1)
 
     # --- the relation half of each update ---------------------------------
     #
@@ -617,17 +576,6 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(list(excursion.groups.all()), [self.group])
         self.assertEqual(set(excursion.jugendleiter.all()), {self.member, self.plain})
         self.assertEqual(list(excursion.activity.all()), [category])
-
-    def test_update_group_sets_its_contact_email(self):
-        address = EmailAddress.objects.create(name="jugend")
-        r = self.patch(
-            "/api/members/groups/{}".format(self.group.pk),
-            {"contact_email_id": address.pk},
-            **self.as_admin("change_group"),
-        )
-        self.assertEqual(r.status_code, 200, r.content)
-        self.group.refresh_from_db()
-        self.assertEqual(self.group.contact_email, address)
 
     def test_update_klettertreff_moves_it_and_replaces_its_leaders(self):
         headers = self.as_admin("add_klettertreff", "change_klettertreff", "view_klettertreff")
@@ -778,27 +726,29 @@ class MembersCrudApiTestCase(ApiTestMixin, TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json(), [])
 
-    def test_request_echo_needs_a_birth_date(self):
-        member = Member.objects.create(
+    def test_actions_rejected_on_an_unfit_member(self):
+        # Each action needs a precondition the member below lacks: a birth
+        # date for the echo mail, a linked account for the password reset.
+        no_birthday = Member.objects.create(
             prename="Ohne", lastname="Geburtstag", gender=DIVERSE, email=settings.TEST_MAIL
         )
-        headers = self.as_admin("change_global_member", "view_global_member")
-
-        member.birth_date = None
-        member.save()
-        no_birthday = self.post("/api/members/{}/request-echo".format(member.pk), {}, **headers)
-        self.assertEqual(no_birthday.status_code, 422, no_birthday.content)
-
-    def test_request_password_reset_without_a_linked_account(self):
-        member = Member.objects.create(
+        no_account = Member.objects.create(
             prename="Ohne", lastname="Konto", gender=DIVERSE, email=settings.TEST_MAIL
         )
-        r = self.post(
-            "/api/members/{}/request-password-reset".format(member.pk),
-            {},
-            **self.as_admin("may_invite_as_user", "view_global_member"),
-        )
-        self.assertEqual(r.status_code, 422, r.content)
+        cases = [
+            (
+                "/api/members/{}/request-echo".format(no_birthday.pk),
+                self.as_admin("change_global_member", "view_global_member"),
+            ),
+            (
+                "/api/members/{}/request-password-reset".format(no_account.pk),
+                self.as_admin("may_invite_as_user", "view_global_member"),
+            ),
+        ]
+        for path, headers in cases:
+            with self.subTest(path):
+                r = self.post(path, {}, **headers)
+                self.assertStatus(r, 422)
 
     def test_activity_score_is_computed_when_not_annotated(self):
         # The list route annotates the score; the detail route has to compute it
